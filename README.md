@@ -162,6 +162,15 @@ exists under `/api/v1/…`; `/generic/…` and `/exodus/…` have `/api/v1/` ali
 
 ```yaml
 public_url: https://kontor.example.com   # used in webhook payloads ("kontor")
+tls:                                     # absent = plain HTTP (dev)
+  cert_file: tls/fullchain.pem           # relative to the data dir, or absolute
+  key_file:  tls/privkey.pem
+  # client_ca_file: tls/clients.pem      # mutual TLS: every client needs a cert from this CA
+limits:
+  # max_body_mb: 1024                    # request body cap; above it 413
+  # spool_max_mb: 1024                   # hard cap for a body spooled to disk (default: max_body_mb)
+  # max_connections: 64                  # concurrent handler threads; above it 503 (0 = unlimited)
+  # rate_limit: { max: 0, window_secs: 60 }   # per-IP connections per window; max 0 = off
 auth:
   anonymous: reader                      # role for anonymous requests, or "none"
   identity_sources: [local]              # or [local, ldap, saml]
@@ -205,6 +214,39 @@ Downloads can be bound to a license too: `licensing.products` in
 right `write`.
 [`examples/license-demo`](examples/license-demo) is a complete tool.
 
+### TLS and limits
+
+With a `tls:` block kontor serves **HTTPS** (`http.server_tls`, aiml spec/32_2 §3.1)
+on the same port; without one it stays plain HTTP, which is the dev default.
+
+- **Fail closed.** A `tls:` block that names a cert or key which is missing or
+  unreadable makes kontor **exit 2** with a message naming the file. It never falls
+  back to plain HTTP: a registry that was meant to be encrypted and silently is not
+  hands out credentials. Naming only one of the two is the same error.
+- `client_ca_file` turns on **mutual TLS** (`srv.require_client_cert`): every client
+  must present a certificate signed by that CA bundle, checked during the handshake,
+  before any role is looked at. A CA bundle that cannot be loaded is also exit 2.
+- With TLS on, `public_url` defaults to `https://localhost:<port>` instead of
+  `http://…`, so webhook payloads do not advertise a plain-HTTP kontor.
+- **No domain needed.** A certificate whose `subjectAltName` carries
+  `IP:<address>` is enough; `https://<ip>:<port>` then verifies normally, because an
+  IP literal in a URL is matched against the `iPAddress` SAN (aiml spec/32_2 §2.1).
+  Clients trust a private CA with `AIML_WSS_CA=/path/ca.pem` (aiml) or
+  `--cacert` (curl) / `--cert-dir` (skopeo). `CN=` alone is not enough for anything.
+
+`limits:` caps what one caller can cost, all of them optional:
+
+| Key | Default | |
+|---|---|---|
+| `max_body_mb` | 1024 | Request body cap; a larger body gets `413` |
+| `spool_max_mb` | = `max_body_mb` | Hard cap for a body spooled to `data/tmp/spool`; keeps one upload from filling the disk |
+| `max_connections` | 64 | Concurrent handler threads (aiml serves one thread per connection); above it `503`. `0` = unlimited |
+| `rate_limit.max` | 0 (off) | Connections per IP per `rate_limit.window_secs` (default 60); over the limit a plain-HTTP connection gets `429`, a TLS connection is closed without an answer (aiml spec/32_2 §3.12) |
+
+Checked by `tests/tls.sh`: HTTPS health and registry round-trip against a private
+CA with an IP-SAN cert, plain HTTP refused on the TLS port, `413` at the body cap,
+mTLS with and without a client cert, and the three fail-closed exits.
+
 ### Registry
 
 OCI Distribution Spec v1.1 under `/v2/`, tested with skopeo
@@ -221,11 +263,12 @@ with `n`/`last` pagination and `Link`. Pushing a manifest emits `image.pushed`.
 Blobs live in the same `cas/` as generic files and packages. Request bodies
 are spooled to `data/tmp/spool` by the server, never held in memory; an
 upload session grows by appending the spooled chunk to its file.
-Limits: 10 GiB per request body, 4 MiB per manifest, 900 s to read a whole
-request (the body included; a slower upload gets `400 Bad Request`). An upload
-needs its own size free on disk once: the spooled file is renamed into `cas/`,
-not copied. With the disk full while the body is still arriving the answer is
-`507 Insufficient Storage` (plain text, before any handler runs).
+Limits: 1 GiB per request body by default (`limits.max_body_mb`), 4 MiB per
+manifest, 900 s to read a whole request (the body included; a slower upload gets
+`400 Bad Request`). An upload needs its own size free on disk once: the spooled
+file is renamed into `cas/`, not copied. With the disk full while the body is
+still arriving the answer is `507 Insufficient Storage` (plain text, before any
+handler runs).
 
 ### Webhooks
 

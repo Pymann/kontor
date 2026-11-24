@@ -808,18 +808,84 @@
       - call: [io.mkdir_all, "${data_dir}/tmp/spool"]
       - call: [g_lock.init]
 
-      # public_url (for webhook payloads) from kontor.yaml, default http://localhost:<port>
-      - decl: [public_url, string, "http://localhost:${port}"]
+      # public_url (webhook payloads), tls: and limits: from kontor.yaml.
+      - decl: [configured_url, string, ""]
+      - decl: [tls_cert, string, ""]
+      - decl: [tls_key, string, ""]
+      - decl: [client_ca, string, ""]
+      - decl: [max_body_mb, i64, 1024]
+      - decl: [spool_max_mb, i64, 0]
+      - decl: [max_conn, i32, 64]
+      - decl: [rate_max, i32, 0]
+      - decl: [rate_window, i32, 60]
       - if:
           condition: { call: [io.exists, "${data_dir}/kontor.yaml"] }
           then:
             - decl: [cfg, ptr<yaml_doc>, { call: [yaml.parse_file, "${data_dir}/kontor.yaml"] }]
-            - decl: [configured, string, { call: [yaml.scalar, { call: [yaml.get, { call: [yaml.root, cfg] }, "public_url"] }] }]
+            - decl: [root, ptr<yaml_node>, { call: [yaml.root, cfg] }]
+            - set: [configured_url, { call: [yaml.scalar, { call: [yaml.get, root, "public_url"] }] }]
+            - decl: [tls_node, ref<yaml_node>, { call: [yaml.get, root, "tls"] }]
+            - set: [tls_cert, { call: [yaml.scalar, { call: [yaml.get, tls_node, "cert_file"] }] }]
+            - set: [tls_key, { call: [yaml.scalar, { call: [yaml.get, tls_node, "key_file"] }] }]
+            - set: [client_ca, { call: [yaml.scalar, { call: [yaml.get, tls_node, "client_ca_file"] }] }]
+            - decl: [lim_node, ref<yaml_node>, { call: [yaml.get, root, "limits"] }]
+            - decl: [body_txt, string, { call: [yaml.scalar, { call: [yaml.get, lim_node, "max_body_mb"] }] }]
+            - if: { condition: { gt: [body_txt.len, 0] }, then: [{ set: [max_body_mb, { call: [body_txt.to_int] }] }] }
+            - decl: [spool_txt, string, { call: [yaml.scalar, { call: [yaml.get, lim_node, "spool_max_mb"] }] }]
+            - if: { condition: { gt: [spool_txt.len, 0] }, then: [{ set: [spool_max_mb, { call: [spool_txt.to_int] }] }] }
+            - decl: [conn_txt, string, { call: [yaml.scalar, { call: [yaml.get, lim_node, "max_connections"] }] }]
+            - if: { condition: { gt: [conn_txt.len, 0] }, then: [{ set: [max_conn, { call: [conn_txt.to_int] }] }] }
+            - decl: [rate_node, ref<yaml_node>, { call: [yaml.get, lim_node, "rate_limit"] }]
+            - decl: [rmax_txt, string, { call: [yaml.scalar, { call: [yaml.get, rate_node, "max"] }] }]
+            - if: { condition: { gt: [rmax_txt.len, 0] }, then: [{ set: [rate_max, { call: [rmax_txt.to_int] }] }] }
+            - decl: [rwin_txt, string, { call: [yaml.scalar, { call: [yaml.get, rate_node, "window_secs"] }] }]
+            - if: { condition: { gt: [rwin_txt.len, 0] }, then: [{ set: [rate_window, { call: [rwin_txt.to_int] }] }] }
             - call: [yaml.free, cfg]
+
+      # Relative cert paths belong to the data dir — that is where they are deployed.
+      - if: { condition: { '&&': [{ gt: [tls_cert.len, 0] }, { eq: [{ call: [tls_cert.starts_with, "/"] }, 0] }] }, then: [{ set: [tls_cert, "${data_dir}/${tls_cert}"] }] }
+      - if: { condition: { '&&': [{ gt: [tls_key.len, 0] }, { eq: [{ call: [tls_key.starts_with, "/"] }, 0] }] }, then: [{ set: [tls_key, "${data_dir}/${tls_key}"] }] }
+      - if: { condition: { '&&': [{ gt: [client_ca.len, 0] }, { eq: [{ call: [client_ca.starts_with, "/"] }, 0] }] }, then: [{ set: [client_ca, "${data_dir}/${client_ca}"] }] }
+
+      # Fail closed: a tls: block that cannot be honoured must not become plain HTTP.
+      - decl: [use_tls, i32, 0]
+      - if: { condition: { '&&': [{ gt: [tls_cert.len, 0] }, { gt: [tls_key.len, 0] }] }, then: [{ set: [use_tls, 1] }] }
+      - if:
+          condition: { '&&': [{ eq: [use_tls, 0] }, { '||': [{ gt: [tls_cert.len, 0] }, { gt: [tls_key.len, 0] }] }] }
+          then:
+            - call: [log.error, "tls: needs both cert_file and key_file"]
+            - return: [2]
+      - if:
+          condition: { '&&': [{ eq: [use_tls, 0] }, { gt: [client_ca.len, 0] }] }
+          then:
+            - call: [log.error, "tls.client_ca_file without cert_file/key_file — mutual TLS needs a TLS listener"]
+            - return: [2]
+      - if:
+          condition: { eq: [use_tls, 1] }
+          then:
             - if:
-                condition: { gt: [configured.len, 0] }
+                condition: { not: [{ call: [io.exists, tls_cert] }] }
                 then:
-                  - set: [public_url, configured]
+                  - call: [log.error, "tls.cert_file not readable: ${tls_cert}"]
+                  - return: [2]
+            - if:
+                condition: { not: [{ call: [io.exists, tls_key] }] }
+                then:
+                  - call: [log.error, "tls.key_file not readable: ${tls_key}"]
+                  - return: [2]
+      - if:
+          condition: { '&&': [{ gt: [client_ca.len, 0] }, { not: [{ call: [io.exists, client_ca] }] }] }
+          then:
+            - call: [log.error, "tls.client_ca_file not readable: ${client_ca}"]
+            - return: [2]
+
+      - decl: [scheme, string, "http"]
+      - if: { condition: { eq: [use_tls, 1] }, then: [{ set: [scheme, "https"] }] }
+      - decl: [public_url, string, "${scheme}://localhost:${port}"]
+      - if:
+          condition: { gt: [configured_url.len, 0] }
+          then:
+            - set: [public_url, configured_url]
 
       - set: [g_api, { new: kontor.api.RepositoryApi }]
       - decl: [problem, string, { call: [g_api.setup, data_dir, public_url] }]
@@ -860,15 +926,36 @@
       - call: [scheduler.detach]
 
       - decl: [srv, http_server_handle]
-      - set: [srv, { call: [http.server, "0.0.0.0", port] }]
-      - call: [srv.set_max_body, 1073741824]
-      # Every body is spooled to a file (registry blobs can be large); 10 GiB cap.
-      - call: [srv.set_spool, "${data_dir}/tmp/spool", 1, 10737418240]
+      - if:
+          condition: { eq: [use_tls, 1] }
+          then: [{ set: [srv, { call: [http.server_tls, "0.0.0.0", port, tls_cert, tls_key] }] }]
+          else: [{ set: [srv, { call: [http.server, "0.0.0.0", port] }] }]
+      - if:
+          condition: { eq: [srv, null] }
+          then:
+            - call: [log.error, "cannot listen on :${port} (port in use, or cert/key unusable)"]
+            - return: [2]
+      - if:
+          condition: { gt: [client_ca.len, 0] }
+          then:
+            - decl: [rc_mtls, i32, { call: [srv.require_client_cert, client_ca] }]
+            - if:
+                condition: { neq: [rc_mtls, 0] }
+                then:
+                  - call: [log.error, "tls.client_ca_file unusable as a CA bundle: ${client_ca}"]
+                  - return: [2]
+      - if: { condition: { lt: [spool_max_mb, 1] }, then: [{ set: [spool_max_mb, max_body_mb] }] }
+      - call: [srv.set_max_body, { '*': [max_body_mb, 1048576] }]
+      # Every body is spooled to a file (registry blobs can be large), capped so
+      # one upload cannot fill the disk the repository lives on.
+      - call: [srv.set_spool, "${data_dir}/tmp/spool", 1, { '*': [spool_max_mb, 1048576] }]
       # The runtime's timeout is both per recv and a total deadline for reading
       # the whole request, body included: with 120 s a 182 MB upload needed
       # 1.5 MB/s or ended in "400 Bad Request".  900 s takes 182 MB at
       # 0.2 MB/s and 1 GiB at 1.2 MB/s.
       - call: [srv.set_timeout, 900]
+      - if: { condition: { gt: [max_conn, 0] }, then: [{ call: [srv.set_max_connections, max_conn] }] }
+      - if: { condition: { gt: [rate_max, 0] }, then: [{ call: [srv.set_rate_limit, rate_max, rate_window] }] }
       - call: [srv.route, "GET", "/api/health", on_health]
       - call: [srv.route, "GET", "/api/v1/health", on_health]
       - call: [srv.route, "GET", "/api/graph", on_graph]
@@ -944,6 +1031,6 @@
       - call: [srv.route, "GET", "/ui", on_ui]
       - call: [srv.route, "GET", "/ui/*", on_ui]
       - call: [srv.route, "*", "/*", on_not_found]
-      - call: [log.info, "kontor listening on :${port}, data in ${data_dir}"]
+      - call: [log.info, "kontor listening on :${port} (${scheme}), public_url=${public_url}, body max ${max_body_mb} MiB, spool max ${spool_max_mb} MiB, data in ${data_dir}"]
       - call: [srv.start]
       - return: [0]
