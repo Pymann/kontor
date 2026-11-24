@@ -77,7 +77,10 @@ ssh ubuntu@151.80.143.81 'sudo systemctl restart kontor'
 
 ## Offen
 
-- Kein Backup von `data/` — 9rooms hat dafür `backup_data.sh`, kontor noch nicht.
+- Backup: `./backup_data.sh` holt `data/` nach `../kontor_backups/<zeit>/` und prüft
+  Dateizahl und Bytes gegen den Server (`--stop-service` für eine garantiert
+  konsistente Kopie, `--list`, `--dry-run`). Es läuft **nicht** von selbst — ein
+  Cron-Eintrag oder ein `/loop` wäre der nächste Schritt.
 - Port 8443 ist in `ufw` für **jeden** offen. Da anonym nichts geht, ist das vertretbar;
   wer es engführen will: `sudo ufw delete allow 8443/tcp && sudo ufw allow from <IP> to any port 8443 proto tcp`.
 - Kein Let's-Encrypt-Zertifikat, weil es keinen A-Record gibt. Sobald

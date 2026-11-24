@@ -78,6 +78,7 @@ server certificate on first run, writes `kontor.yaml` and a systemd unit, and
 then checks the running service from the outside.
 
 ```bash
+./backup_data.sh         # pull data/ off the server into ../kontor_backups/<time>/
 ./deploy.sh --check      # local binary, SSH, remote OS/disk/port — changes nothing
 ./deploy.sh --dry-run    # also bundles and runs rsync in dry-run mode
 ./deploy.sh              # upload, install the unit, start, verify
