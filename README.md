@@ -101,6 +101,16 @@ certificate it cannot read.
   in no command line and no unit file.
 - `tls/` is git-ignored — it holds two private keys and the admin token.
 
+**What a deployment weighs.** `kontor` itself is ~380 KB, the bundle is **~306 MB**:
+`libaiml.so` (92 MB) and the `libLLVM.so.18.1` it links (118 MB) dominate, and GL,
+GLFW, X11, OpenBLAS and xmlsec come along because `libaiml.so` lists them as needed.
+An ahead-of-time built program does not compile anything at run time, but it loads
+the one library that contains both the runtime and the compiler, so it drags the
+compiler's dependencies onto a server that will never compile. Splitting
+`libaiml.so` into a runtime half and a compiler half would make this a ~20 MB
+deployment; until then, plan for the 306 MB and for a slow first upload (`deploy.sh`
+passes `rsync --partial`, so an interrupted transfer resumes).
+
 ## API
 
 All endpoints authorize the caller (see [Auth](#auth)). Errors are JSON
