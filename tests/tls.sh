@@ -163,6 +163,15 @@ start_kontor badca 18106 "tls:
   client_ca_file: tls/nope.pem" && fail "started with an unusable client CA"
 [ "${EXIT_RC:-}" = "2" ] && pass "unusable client CA -> exit 2" || fail "unusable client CA -> exit ${EXIT_RC:-?}"
 
+# ── 4b. absolute cert paths (what deploy.sh writes) ───────────────────────────
+echo "absolute paths"
+PORT=18108
+start_kontor abspath $PORT "tls:
+  cert_file: $WORK/abspath/tls/server.crt
+  key_file: $WORK/abspath/tls/server.key" || fail "kontor did not start with absolute cert paths (rc=$EXIT_RC)"
+check "absolute cert paths serve https" "$(curl -s "${CA[@]}" -o /dev/null -w '%{http_code}' "https://127.0.0.1:$PORT/api/v1/health")" "200"
+stop_kontor
+
 # ── 5. without a tls block it stays plain HTTP ─────────────────────────────────
 echo "plain"
 PORT=18107
