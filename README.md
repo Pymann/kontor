@@ -70,6 +70,37 @@ a version that kontor has is not replaced (`409`), so raise `version` in
 overwrite a published version or write a deleted one again.  A private CA goes to the client as
 `AIML_WSS_CA=<ca.crt>`.
 
+### On a server
+
+`deploy.sh` puts the built kontor on a host over SSH: it bundles the binary with
+every shared library it resolves except the glibc core, mints a private CA and a
+server certificate on first run, writes `kontor.yaml` and a systemd unit, and
+then checks the running service from the outside.
+
+```bash
+./deploy.sh --check      # local binary, SSH, remote OS/disk/port — changes nothing
+./deploy.sh --dry-run    # also bundles and runs rsync in dry-run mode
+./deploy.sh              # upload, install the unit, start, verify
+./deploy.sh --verify     # only probe the running service
+./deploy.sh --remove     # stop and remove the unit; data/ stays
+```
+
+The host, port and the caps are the `CONFIG` block at the top (each also an
+environment variable, e.g. `KONTOR_HOST`, `KONTOR_PORT`). What it will not do:
+touch anything outside its own `REMOTE_DIR`, overwrite `data/`, or run with a
+certificate it cannot read.
+
+- **`tls/ca.crt` is the only thing clients need**, and it stays on the deploying
+  machine: `curl --cacert tls/ca.crt`, `cosmos-kontor --ca-file tls/ca.crt`,
+  `AIML_WSS_CA=.../tls/ca.crt` for aiml clients, `skopeo --cert-dir`. The
+  certificate is issued for an **IP** (plus a DNS name for later), so no domain
+  is needed to serve HTTPS.
+- **`tls/admin-token`** holds the bootstrap admin token, generated once and then
+  reused across deploys. It reaches the server through stdin into
+  `kontor.env` (mode 600, read by the unit as `EnvironmentFile`), so it appears
+  in no command line and no unit file.
+- `tls/` is git-ignored — it holds two private keys and the admin token.
+
 ## API
 
 All endpoints authorize the caller (see [Auth](#auth)). Errors are JSON
