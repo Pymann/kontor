@@ -60,7 +60,10 @@ TARGET="$SERVER_USER@$SERVER_HOST"
 BASE="https://$SERVER_HOST:$PORT"
 
 die()  { echo "[deploy] FEHLER: $*" >&2; exit 1; }
-info() { echo "[deploy] $*"; }
+# Beide nach stderr: admin_token() gibt das Token ueber STDOUT zurueck, und
+# eine Meldung auf demselben Kanal landete im Token.  Genau das ist passiert
+# (2026-11-24): das Bootstrap-Token der ersten Instanz war der Meldungstext.
+info() { echo "[deploy] $*" >&2; }
 
 # Eine SSH-Verbindung für alles (ssh UND rsync) — viele kurz aufeinander
 # folgende Verbindungen hat dieser Server schon einmal geblockt.
@@ -172,7 +175,9 @@ upload() {
     rsh "mkdir -p '$REMOTE_DIR/data' '$REMOTE_DIR/logs'"
     # --delete gilt nur für das Paket; data/, logs/ und kontor.env sind geschützt.
     local changes
-    changes=$(rsync -az --delete --itemize-changes "${dry[@]}" -e "$RSYNC_SSH" \
+    # --partial: 300 MB über eine schmale Leitung; ein Abbruch soll nicht
+    # bedeuten, dass libLLVM.so wieder bei null anfängt.
+    changes=$(rsync -az --partial --delete --itemize-changes "${dry[@]}" -e "$RSYNC_SSH" \
         --filter='P data/' --filter='P logs/' --filter='P kontor.env' \
         "$STAGE/" "$TARGET:$REMOTE_DIR/")
     local sent; sent=$(grep -E '^<f' <<<"$changes" | awk '{print $2}' || true)
@@ -185,6 +190,9 @@ upload() {
 # ── 6. Geheimnis + Unit ───────────────────────────────────────────────────────
 install_service() {
     local token; token=$(admin_token)
+    # Haette den Fehler oben sofort gezeigt: was kein 64-stelliges Hex ist, ist
+    # kein Token, und ein falsches Bootstrap-Token ist ein offenes Konto.
+    [[ "$token" =~ ^[0-9a-f]{64}$ ]] || die "Admin-Token hat nicht die Form von 64 Hex-Zeichen (${#token} Zeichen) — tls/admin-token prüfen"
     # Das Token geht über stdin, nicht über die Kommandozeile.
     printf 'KONTOR_ADMIN_TOKEN=%s\n' "$token" | \
         rsh "umask 077; cat > '$REMOTE_DIR/kontor.env'; chmod 600 '$REMOTE_DIR/kontor.env'"

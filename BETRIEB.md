@@ -75,6 +75,23 @@ ssh ubuntu@151.80.143.81 'sudo systemctl restart kontor'
   sie in `kontor.env` (Modus 600). Beides weg: Datei löschen, `./deploy.sh` erzeugt ein
   neues; die alten Konten in `data/auth/` bleiben bestehen.
 
+## Zwischenfall 2026-11-24, erste Auslieferung
+
+Die erste Instanz lief ~20 Minuten mit einem **erratbaren Admin-Token**: `admin_token()`
+in `deploy.sh` gab das Token über **stdout** zurück und schrieb seine Meldung über
+`info` auf denselben Kanal.  In `kontor.env` landete damit die Meldung als Wert
+(`KONTOR_ADMIN_TOKEN=[deploy] neues Admin-Token in tls/admin-token`, 45 Zeichen), das
+echte Token in einer zweiten Zeile, die systemd ignoriert.  kontor hat die Meldung
+brav als Bootstrap-Token installiert — `sha256` der Zeichenkette war der Dateiname in
+`data/auth/tokens/`.  Aufgefallen ist es, weil `deploy.sh --verify` am Ende `whoami`
+mit dem echten Token versucht und `unauthorized` bekam.
+
+Behoben: `info` schreibt nach stderr, `install_service` weist alles ab, was nicht
+64 Hex-Zeichen ist, das falsche Token wurde vom Server gelöscht und ein neues
+erzeugt.  Gelernt: eine Funktion, die einen Wert über stdout zurückgibt, darf auf
+stdout nichts anderes sagen — und ein Bootstrap-Geheimnis gehört geprüft, nicht
+geglaubt.
+
 ## Offen
 
 - Backup: `./backup_data.sh` holt `data/` nach `../kontor_backups/<zeit>/` und prüft
