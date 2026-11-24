@@ -101,6 +101,9 @@ check "upload over https" "$(curl -s -o "$WORK/body" -w '%{http_code}' "${CA[@]}
     -X PUT --data-binary @"$WORK/blob.bin" -H "X-Checksum-Sha256: $SHA" "$BASE/generic/tls/blob.bin")" "201"
 check "download over https is byte-equal" "$(curl -s "${CA[@]}" -o "$WORK/back.bin" "$BASE/generic/tls/blob.bin"; sha256sum "$WORK/back.bin" | cut -d' ' -f1)" "$SHA"
 check "registry /v2/ challenges over https" "$(curl -s -o /dev/null -w '%{http_code}' "${CA[@]}" "$BASE/v2/")" "401"
+# docker login / skopeo --creds send HTTP Basic; over TLS that is the normal way in
+check "registry /v2/ accepts user:token over https" "$(curl -s -o /dev/null -w '%{http_code}' "${CA[@]}" -u "admin:$ADMIN_TOKEN" "$BASE/v2/")" "200"
+check "catalog with the same credentials" "$(curl -s -o /dev/null -w '%{http_code}' "${CA[@]}" -u "admin:$ADMIN_TOKEN" "$BASE/v2/_catalog")" "200"
 stop_kontor
 
 # ── 2. the limits block ───────────────────────────────────────────────────────
