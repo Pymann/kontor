@@ -879,8 +879,7 @@
             - call: [log.error, "tls.client_ca_file not readable: ${client_ca}"]
             - return: [2]
 
-      # Ein Deckel von 0 MiB wuerde JEDEN Upload mit 413 abweisen, und zwar
-      # ohne dass die Ursache irgendwo steht.  Lieber nicht starten.
+      # A 0 MiB cap would refuse every upload with a 413 and nothing saying why.
       - if:
           condition: { lt: [max_body_mb, 1] }
           then:
