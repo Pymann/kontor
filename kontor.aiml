@@ -879,6 +879,19 @@
             - call: [log.error, "tls.client_ca_file not readable: ${client_ca}"]
             - return: [2]
 
+      # Ein Deckel von 0 MiB wuerde JEDEN Upload mit 413 abweisen, und zwar
+      # ohne dass die Ursache irgendwo steht.  Lieber nicht starten.
+      - if:
+          condition: { lt: [max_body_mb, 1] }
+          then:
+            - call: [log.error, "limits.max_body_mb must be at least 1 (got ${max_body_mb})"]
+            - return: [2]
+      - if:
+          condition: { gt: [spool_max_mb, max_body_mb] }
+          then:
+            - call: [log.error, "limits.spool_max_mb (${spool_max_mb}) is larger than limits.max_body_mb (${max_body_mb}) — it could never apply"]
+            - return: [2]
+
       - decl: [scheme, string, "http"]
       - if: { condition: { eq: [use_tls, 1] }, then: [{ set: [scheme, "https"] }] }
       - decl: [public_url, string, "${scheme}://localhost:${port}"]

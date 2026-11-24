@@ -279,8 +279,8 @@ on the same port; without one it stays plain HTTP, which is the dev default.
 
 | Key | Default | |
 |---|---|---|
-| `max_body_mb` | 1024 | Request body cap; a larger body gets `413` |
-| `spool_max_mb` | = `max_body_mb` | Hard cap for a body spooled to `data/tmp/spool`; keeps one upload from filling the disk |
+| `max_body_mb` | 1024 | Request body cap; a larger body gets `413`. Below 1 kontor **exits 2** — a 0 MiB cap would refuse every upload with nothing saying why |
+| `spool_max_mb` | = `max_body_mb` | Hard cap for a body spooled to `data/tmp/spool`; keeps one upload from filling the disk. Larger than `max_body_mb` **exits 2**: it could never apply |
 | `max_connections` | 64 | Concurrent handler threads (aiml serves one thread per connection); above it `503`. `0` = unlimited |
 | `rate_limit.max` | 0 (off) | Connections per IP per `rate_limit.window_secs` (default 60); over the limit a plain-HTTP connection gets `429`, a TLS connection is closed without an answer (aiml spec/32_2 §3.12) |
 

@@ -160,6 +160,15 @@ start_kontor keyonly 18105 "tls:
   key_file: tls/server.key" && fail "started with a key but no cert"
 [ "${EXIT_RC:-}" = "2" ] && pass "key without cert -> exit 2" || fail "key without cert -> exit ${EXIT_RC:-?}"
 
+start_kontor zerocap 18109 "limits:
+  max_body_mb: 0" && fail "started with a 0 MiB body cap"
+[ "${EXIT_RC:-}" = "2" ] && pass "max_body_mb 0 -> exit 2" || fail "max_body_mb 0 -> exit ${EXIT_RC:-?}"
+
+start_kontor bigspool 18110 "limits:
+  max_body_mb: 4
+  spool_max_mb: 64" && fail "started with a spool cap above the body cap"
+[ "${EXIT_RC:-}" = "2" ] && pass "spool cap above body cap -> exit 2" || fail "spool above body -> exit ${EXIT_RC:-?}"
+
 start_kontor badca 18106 "tls:
   cert_file: tls/server.crt
   key_file: tls/server.key
