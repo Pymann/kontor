@@ -151,6 +151,18 @@ build_stage() {
         [[ "$name" =~ $skip ]] && continue
         cp -pL "$path" "$STAGE/lib/$name"
     done
+    # Web-UI (doc/spec/web_ui.md FW-11): der Dienst sucht sie als ./ui/dist
+    # relativ zu seinem Arbeitsverzeichnis, also REMOTE_DIR.  Gebaut wird sie
+    # mit ui/build.sh (braucht emsdk + die wasm32-Laufzeit der venv); fehlt sie,
+    # antwortet /ui/ mit 404 und der Rest laeuft unveraendert.
+    if [[ -d ui/dist ]]; then
+        mkdir -p "$STAGE/ui"
+        cp -rp ui/dist "$STAGE/ui/dist"
+        info "Web-UI mitgenommen ($(du -sh ui/dist | cut -f1), $(ls ui/dist | wc -l) Dateien)"
+    else
+        info "⚠ ui/dist fehlt (nicht gebaut) — /ui/ antwortet 404; eine fruehere Kopie auf dem Server bleibt unangetastet"
+    fi
+
     cat > "$STAGE/kontor.yaml" <<YAML
 # Von deploy.sh geschrieben — Änderungen hier werden beim nächsten Deploy ersetzt.
 public_url: $BASE
@@ -178,7 +190,7 @@ upload() {
     # --partial: 300 MB über eine schmale Leitung; ein Abbruch soll nicht
     # bedeuten, dass libLLVM.so wieder bei null anfängt.
     changes=$(rsync -az --partial --delete --itemize-changes "${dry[@]}" -e "$RSYNC_SSH" \
-        --filter='P data/' --filter='P logs/' --filter='P kontor.env' \
+        --filter='P data/' --filter='P logs/' --filter='P kontor.env' --filter='P ui/' \
         "$STAGE/" "$TARGET:$REMOTE_DIR/")
     local sent; sent=$(grep -E '^<f' <<<"$changes" | awk '{print $2}' || true)
     if [[ -n "$sent" ]]; then info "übertragen: $(wc -l <<<"$sent") Datei(en)"; sed 's/^/        /' <<<"$sent"
