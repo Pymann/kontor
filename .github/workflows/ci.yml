@@ -77,6 +77,14 @@ jobs:
           aiml venv "$AIML_VENV" list
           test -x "$AIML_VENV/bin/kontor"
 
+      # doc/spec/licensing.md: a tool that takes the license check from the
+      # installed @kontor package, built like any tool and run against kontor.
+      - name: License example from the venv's @kontor
+        run: |
+          (cd examples/license-demo && aiml build)
+          DEMO_BIN="$GITHUB_WORKSPACE/examples/license-demo/license-demo" \
+            KONTOR_BIN="$GITHUB_WORKSPACE/kontor" bash tests/license.sh
+
   # doc/spec/web_ui.md FW-104: the web UI.  It needs aiml newer than the
   # last release (http.fetch, the wasm32 runtime, base64 in wasm32), so it
   # takes the newest green aiml CI run of AIML_UI_BRANCH.

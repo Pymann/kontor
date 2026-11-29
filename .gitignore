@@ -5,3 +5,5 @@ __aiml_cache/
 /out/
 exodus.local.json
 /ui/dist/
+/examples/license-demo/license-demo
+/examples/license-demo/out/

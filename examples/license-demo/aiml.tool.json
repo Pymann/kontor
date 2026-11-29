@@ -1,0 +1,6 @@
+{
+    "$schema": "aiml.tool-1.0",
+    "name": "license-demo",
+    "version": "1.0.0",
+    "programs": ["license-demo"]
+}

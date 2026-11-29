@@ -1,0 +1,38 @@
+# license-demo — the smallest tool that needs a license from a kontor.
+#
+# It takes the license check from the package kontor installs into a venv
+# (`aiml venv <venv> install kontor …`, aiml spec/68 §6), so it imports by
+# package name, not by path:
+
+- import: "@kontor/lib/license/license.aiml"
+
+# A real tool compiles its vendor's public key in (GET /api/v1/license/public-key
+# of the license server).  The demo also takes it from LICENSE_DEMO_PUBLIC_KEY,
+# so it runs against any kontor; the server comes from LICENSE_DEMO_SERVER
+# (default http://localhost:8081) or KONTOR_LICENSE_SERVER.
+- def:
+    name: demo_vendor
+    return: kontor.license.Vendor
+    body:
+      - decl: [vendor, kontor.license.Vendor]
+      - set: [vendor.product, "license-demo"]
+      - set: [vendor.version, "1.0.0"]
+      - set: [vendor.server, { call: [kontor.license.env_or, "LICENSE_DEMO_SERVER", "http://localhost:8081"] }]
+      - set: [vendor.public_key, { call: [kontor.license.env_or, "LICENSE_DEMO_PUBLIC_KEY", ""] }]
+      - set: [vendor.contact, "licenses@example.com"]
+      # Only for the tests: pretend to be another machine.
+      - set: [vendor.machine, { call: [kontor.license.env_or, "LICENSE_DEMO_MACHINE", ""] }]
+      - return: [vendor]
+
+- def:
+    name: main
+    return: i32
+    body:
+      # The first thing the tool does; without a license it ends here with exit code 3.
+      - decl: [guard, ptr<kontor.license.Guard>, { new: kontor.license.Guard }]
+      - set: [guard.vendor, { call: [demo_vendor] }]
+      - decl: [status, kontor.license.Status, { call: [guard.require] }]
+      - print: ["license-demo 1.0.0 — licensed to ${status.customer} (${status.plan}, ${status.license_id})"]
+      - print: ["license until ${{ call: [time.format_utc, status.valid_until_ms] }} UTC, this machine until ${{ call: [time.format_utc, status.lease_until_ms] }} UTC (${status.source})"]
+      - print: ["Hello from a licensed tool."]
+      - return: [0]

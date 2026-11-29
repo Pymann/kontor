@@ -1,0 +1,173 @@
+# Expected exit code: 0
+# Licenses: Ed25519 over libcrypto, lease checks, the license records.
+- import: "../lib/license/license.aiml"
+- import: "../lib/licensing.aiml"
+
+- def:
+    name: check
+    args: [[label, string], [got, i32], [want, i32]]
+    return: i32
+    body:
+      - if:
+          condition: { eq: [got, want] }
+          then:
+            - return: [0]
+      - print: ["[FAIL] ${label}: got ${got} want ${want}"]
+      - return: [1]
+
+- def:
+    name: check_str
+    args: [[label, string], [got, string], [want, string]]
+    return: i32
+    body:
+      - if:
+          condition: { eq: [got, want] }
+          then:
+            - return: [0]
+      - print: ["[FAIL] ${label}: got '${got}' want '${want}'"]
+      - return: [1]
+
+# A lease as the server makes it, signed with `private_key`.
+- def:
+    name: make_lease
+    args: [[private_key, string], [products, string], [machine, string], [issued, i64], [valid_days, i64]]
+    return: string
+    body:
+      - decl: [lease_until, i64, { +: [issued, 86400000] }]
+      - decl: [valid_until, i64, { +: [issued, { "*": [valid_days, 86400000] }] }]
+      - decl: [payload, string, "{\"v\":1,\"license\":\"lic-test\",\"customer\":\"Test GmbH\",\"plan\":\"trial\",\"products\":${products},\"machine\":\"${machine}\",\"issued_ms\":${issued},\"lease_until_ms\":${lease_until},\"valid_until_ms\":${valid_until}}"]
+      - decl: [signature, string, { call: [kontor.license.ed25519_sign, private_key, payload] }]
+      - return: ["${{ call: [base64.url_encode, payload] }}.${signature}"]
+
+- def:
+    name: main
+    return: i32
+    body:
+      - decl: [fails, i32, 0]
+
+      # Ed25519
+      - decl: [priv_key, string, { call: [kontor.license.ed25519_generate] }]
+      - set: [fails, { +: [fails, { call: [check, "private key 43 chars", priv_key.len, 43] }] }]
+      - decl: [pub_key, string, { call: [kontor.license.ed25519_public_of, priv_key] }]
+      - set: [fails, { +: [fails, { call: [check, "public key 43 chars", pub_key.len, 43] }] }]
+      - decl: [other_priv, string, { call: [kontor.license.ed25519_generate] }]
+      - set: [fails, { +: [fails, { call: [check, "keys differ", { eq: [priv_key, other_priv] }, 0] }] }]
+      - decl: [sig, string, { call: [kontor.license.ed25519_sign, priv_key, "hello lease"] }]
+      - set: [fails, { +: [fails, { call: [check, "signature 86 chars", sig.len, 86] }] }]
+      - set: [fails, { +: [fails, { call: [check, "verify", { call: [kontor.license.ed25519_verify, pub_key, "hello lease", sig] }, 1] }] }]
+      - set: [fails, { +: [fails, { call: [check, "tampered message", { call: [kontor.license.ed25519_verify, pub_key, "hello lease!", sig] }, 0] }] }]
+      - decl: [other_pub, string, { call: [kontor.license.ed25519_public_of, other_priv] }]
+      - set: [fails, { +: [fails, { call: [check, "other key", { call: [kontor.license.ed25519_verify, other_pub, "hello lease", sig] }, 0] }] }]
+      - set: [fails, { +: [fails, { call: [check, "garbage signature", { call: [kontor.license.ed25519_verify, pub_key, "hello lease", "AAAA"] }, 0] }] }]
+      - set: [fails, { +: [fails, { call: [check, "garbage key", { call: [kontor.license.ed25519_verify, "!!", "hello lease", sig] }, 0] }] }]
+      - set: [fails, { +: [fails, { call: [check_str, "sign with a bad key", { call: [kontor.license.ed25519_sign, "short", "x"] }, ""] }] }]
+      # RFC 8032 §7.1, test 1: the public key of the all-known secret key.
+      - decl: [rfc_raw, buffer<u8>, { call: [base64.decode, "nWGxne/9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A="] }]
+      - decl: [rfc_priv, string, { call: [base64.url_encode, rfc_raw] }]
+      - set: [fails, { +: [fails, { call: [check_str, "RFC 8032 public key", { call: [kontor.license.ed25519_public_of, rfc_priv] }, "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"] }] }]
+      - set: [fails, { +: [fails, { call: [check_str, "RFC 8032 signature of the empty message", { call: [kontor.license.ed25519_sign, rfc_priv, ""] }, "5VZDAMNgrHKQhuLMgG6CioSHfx645dl02HPgZSJJAVVfuIIVkKM7rMYeOXAc-bRr0lv18FlbviRlUUFDjnoQCw"] }] }]
+
+      # Leases
+      - decl: [vendor, kontor.license.Vendor]
+      - set: [vendor.product, "demo"]
+      - set: [vendor.public_key, pub_key]
+      - decl: [machine, string, { call: [hash.sha256, "m1"] }]
+      - decl: [now_ms, i64, { call: [time.now] }]
+      - decl: [day, i64, 86400000]
+      - decl: [good, string, { call: [make_lease, priv_key, "[\"demo\",\"cosmos\"]", machine, now_ms, 30] }]
+      - decl: [st_good, kontor.license.Status, { call: [kontor.license.verify_lease, vendor, good, machine, now_ms] }]
+      - set: [fails, { +: [fails, { call: [check, "lease ok", st_good.valid, 1] }] }]
+      - set: [fails, { +: [fails, { call: [check_str, "lease customer", st_good.customer, "Test GmbH"] }] }]
+      - set: [fails, { +: [fails, { call: [check_str, "lease id", st_good.license_id, "lic-test"] }] }]
+      - set: [fails, { +: [fails, { call: [check, "lease until", { eq: [st_good.lease_until_ms, { +: [now_ms, day] }] }, 1] }] }]
+      - decl: [st_late, kontor.license.Status, { call: [kontor.license.verify_lease, vendor, good, machine, { +: [now_ms, { "*": [day, 2] }] }] }]
+      - set: [fails, { +: [fails, { call: [check_str, "lease ran out", st_late.reason, "lease_expired"] }] }]
+      - decl: [st_over, kontor.license.Status, { call: [kontor.license.verify_lease, vendor, good, machine, { +: [now_ms, { "*": [day, 31] }] }] }]
+      - set: [fails, { +: [fails, { call: [check_str, "license over", st_over.reason, "license_expired"] }] }]
+      - decl: [st_machine, kontor.license.Status, { call: [kontor.license.verify_lease, vendor, good, { call: [hash.sha256, "m2"] }, now_ms] }]
+      - set: [fails, { +: [fails, { call: [check_str, "other machine", st_machine.reason, "bad_lease"] }] }]
+      - decl: [other_vendor, kontor.license.Vendor]
+      - set: [other_vendor.product, "ufo"]
+      - set: [other_vendor.public_key, pub_key]
+      - decl: [st_product, kontor.license.Status, { call: [kontor.license.verify_lease, other_vendor, good, machine, now_ms] }]
+      - set: [fails, { +: [fails, { call: [check_str, "other product", st_product.reason, "wrong_product"] }] }]
+      - decl: [foreign, string, { call: [make_lease, other_priv, "[\"demo\"]", machine, now_ms, 30] }]
+      - decl: [st_foreign, kontor.license.Status, { call: [kontor.license.verify_lease, vendor, foreign, machine, now_ms] }]
+      - set: [fails, { +: [fails, { call: [check_str, "signed by another key", st_foreign.reason, "bad_lease"] }] }]
+      - decl: [dot, i32, { call: [good.index_of, "."] }]
+      - decl: [fdot, i32, { call: [foreign.index_of, "."] }]
+      - decl: [foreign_payload, string, { call: [foreign.substr, 0, fdot] }]
+      - decl: [good_sig, string, { call: [good.substr, dot] }]
+      - decl: [swapped, string, "${foreign_payload}${good_sig}"]
+      - decl: [st_swap, kontor.license.Status, { call: [kontor.license.verify_lease, vendor, swapped, machine, now_ms] }]
+      - set: [fails, { +: [fails, { call: [check_str, "payload swapped", st_swap.reason, "bad_lease"] }] }]
+      - decl: [st_junk, kontor.license.Status, { call: [kontor.license.verify_lease, vendor, "nonsense", machine, now_ms] }]
+      - set: [fails, { +: [fails, { call: [check_str, "no dot", st_junk.reason, "bad_lease"] }] }]
+
+      # The cached lease is used without a server; a clock set back is not.
+      - decl: [cache_dir, string, "/tmp/kontor_license_test_cache"]
+      - call: [io.remove_all, cache_dir]
+      - call: [io.mkdir_all, cache_dir]
+      - call: [io.write_file, "${cache_dir}/demo.lease", good]
+      - set: [vendor.cache_dir, cache_dir]
+      - set: [vendor.machine, machine]
+      - set: [vendor.server, "http://127.0.0.1:9"]
+      - set: [vendor.timeout_ms, 1000]
+      - decl: [st_cache, kontor.license.Status, { call: [kontor.license.check, vendor] }]
+      - set: [fails, { +: [fails, { call: [check, "cache ok", st_cache.valid, 1] }] }]
+      - set: [fails, { +: [fails, { call: [check_str, "cache source", st_cache.source, "cache"] }] }]
+      - call: [io.write_file, "${cache_dir}/demo.key", "kl_0000"]
+      - decl: [ahead, i64, { +: [now_ms, { "*": [day, 3] }] }]
+      - call: [io.write_file, "${cache_dir}/demo.seen", "${ahead}"]
+      - decl: [st_clock, kontor.license.Status, { call: [kontor.license.check, vendor] }]
+      - set: [fails, { +: [fails, { call: [check_str, "clock set back", st_clock.reason, "clock"] }] }]
+      - call: [io.remove, "${cache_dir}/demo.seen"]
+      - call: [io.remove, "${cache_dir}/demo.lease"]
+      - call: [io.remove, "${cache_dir}/demo.key"]
+      - decl: [st_none, kontor.license.Status, { call: [kontor.license.check, vendor] }]
+      - set: [fails, { +: [fails, { call: [check_str, "no lease, no key", st_none.reason, "no_key"] }] }]
+      - call: [io.write_file, "${cache_dir}/demo.key", "kl_0000"]
+      - decl: [st_down, kontor.license.Status, { call: [kontor.license.check, vendor] }]
+      - set: [fails, { +: [fails, { call: [check_str, "no lease, server down", st_down.reason, "unreachable"] }] }]
+      - call: [io.remove_all, cache_dir]
+
+      # License records
+      - decl: [data_dir, string, "/tmp/kontor_license_test_data"]
+      - call: [io.remove_all, data_dir]
+      - call: [io.mkdir_all, data_dir]
+      - decl: [lics, ptr<kontor.licensing.Licensing>, { new: kontor.licensing.Licensing }]
+      - set: [lics.data_dir, data_dir]
+      - decl: [server_pub, string, { call: [lics.public_key] }]
+      - set: [fails, { +: [fails, { call: [check, "server key made", server_pub.len, 43] }] }]
+      - set: [fails, { +: [fails, { call: [check_str, "server key kept", { call: [lics.public_key] }, server_pub] }] }]
+      - decl: [spec, kontor.licensing.LicenseRecord]
+      - set: [spec.customer, " "]
+      - set: [spec.products, "demo"]
+      - decl: [refused, string, { call: [lics.create, spec, 30] }]
+      - set: [fails, { +: [fails, { call: [check, "no customer", { call: [refused.starts_with, "!"] }, 1] }] }]
+      - set: [spec.customer, "Test GmbH"]
+      - set: [spec.contact, "a@b.example"]
+      - set: [spec.plan, "annual"]
+      - set: [spec.products, "demo,cosmos"]
+      - set: [spec.lease_days, 7]
+      - set: [spec.max_machines, 2]
+      - decl: [made, string, { call: [lics.create, spec, 365] }]
+      - decl: [colon, i32, { call: [made.index_of, ":"] }]
+      - decl: [lic_id, string, { call: [made.substr, 0, colon] }]
+      - decl: [secret, string, { call: [made.substr, { +: [colon, 1] }] }]
+      - set: [fails, { +: [fails, { call: [check, "id", { call: [lic_id.starts_with, "lic-"] }, 1] }] }]
+      - set: [fails, { +: [fails, { call: [check_str, "key finds license", { call: [lics.id_of_key, secret] }, lic_id] }] }]
+      - set: [fails, { +: [fails, { call: [check_str, "wrong key", { call: [lics.id_of_key, "kl_${{ call: [math.random_hex, 32] }}"] }, ""] }] }]
+      - decl: [shown, string, { call: [lics.view, lic_id] }]
+      - set: [fails, { +: [fails, { call: [check, "view days_left", { ge: [{ call: [shown.index_of, "\"days_left\":365"] }, 0] }, 1] }] }]
+      - set: [fails, { +: [fails, { call: [check, "view active", { ge: [{ call: [shown.index_of, "\"state\":\"active\""] }, 0] }, 1] }] }]
+      - set: [fails, { +: [fails, { call: [check, "view has no key", { call: [shown.index_of, secret] }, -1] }] }]
+      - set: [fails, { +: [fails, { call: [check, "revoke", { call: [lics.update, lic_id, 0, "revoked"] }, 1] }] }]
+      - decl: [after, string, { call: [lics.view, lic_id] }]
+      - set: [fails, { +: [fails, { call: [check, "revoked", { ge: [{ call: [after.index_of, "\"state\":\"revoked\""] }, 0] }, 1] }] }]
+      - set: [fails, { +: [fails, { call: [check, "products kept", { ge: [{ call: [after.index_of, "\"products\":[\"demo\",\"cosmos\"]"] }, 0] }, 1] }] }]
+      - set: [fails, { +: [fails, { call: [check, "update unknown", { call: [lics.update, "lic-none", 0, "revoked"] }, 0] }] }]
+      - call: [io.remove_all, data_dir]
+
+      - print: ["license tests failed: ${fails}"]
+      - return: [fails]

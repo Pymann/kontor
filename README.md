@@ -118,6 +118,11 @@ exists under `/api/v1/…`; `/generic/…` and `/exodus/…` have `/api/v1/` ali
 | GET/PUT/DELETE | `/api/v1/protected?repo=&name=&version=` | admin | Objects retention never deletes. |
 | DELETE | `/exodus/<name>/<version>` | delete | Delete a version (leaves a tombstone; newest, dependencies and protected ones are kept). |
 | GET/PUT | `/api/v1/settings` | admin | Anonymous role, public URL, session hours, custom roles; overrides `kontor.yaml`. |
+| POST/GET | `/api/v1/licenses` | admin | Create `{customer, plan: trial\|annual, products[], days?, lease_days?, max_machines?}` → license + key (shown once) / list. See [Licenses](#licenses). |
+| GET | `/api/v1/licenses/<id>` | admin | One license with `state`, `days_left`, `machines`. |
+| POST | `/api/v1/licenses/<id>/extend`, `/revoke` | admin | `{days}` longer / no new leases. |
+| POST | `/api/v1/license/check` | license key | `{product, version, machine}` → a signed lease, or `401`/`403` with `license_revoked`, `license_expired`, … |
+| GET | `/api/v1/license/public-key` | – | The Ed25519 key that signs the leases. |
 
 ### Auth
 
@@ -168,6 +173,31 @@ auth:
     ci: [read, write]
     hooks: [read, webhook_admin]
 ```
+
+### Licenses
+
+kontor is also a license server for aiml tools
+([doc/spec/licensing.md](doc/spec/licensing.md)): it keeps licenses — a
+**trial** of 30 days or an **annual** one — and signs short **leases** with an
+Ed25519 key of its own.  A tool imports the check from the kontor package and
+calls it first thing:
+
+```yaml
+- import: "@kontor/lib/license/license.aiml"
+- decl: [vendor, kontor.license.Vendor]
+- set: [vendor.product, "cosmos"]
+- set: [vendor.server, "https://licenses.example.com"]
+- set: [vendor.public_key, "<GET /api/v1/license/public-key>"]
+- decl: [guard, ptr<kontor.license.Guard>, { new: kontor.license.Guard }]
+- set: [guard.vendor, vendor]
+- call: [guard.require]                        # exit 3 without a license
+```
+
+The tool asks kontor with the customer's key (`$KONTOR_LICENSE_KEY`) at most
+once a day and keeps the lease; when kontor cannot be reached the lease
+carries it on for its grace period (1 day for a trial, 7 for a year).  A
+revoked or expired license stops at the next start that reaches kontor.
+[`examples/license-demo`](examples/license-demo) is a complete tool.
 
 ### Registry
 

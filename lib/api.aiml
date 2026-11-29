@@ -23,6 +23,7 @@
 - import: "hooks.aiml"
 - import: "transfers.aiml"
 - import: "generic.aiml"
+- import: "licensing.aiml"
 
 # Media types of a cosmos run-layers artifact (contract §3).
 - def:
@@ -45,6 +46,7 @@
       - [public_url, string, "", { access: public }]
       - [settings, ptr<kontor.settings.Settings>, null, { access: public }]
       - [transfers, ptr<kontor.transfers.TransferBoard>, null, { access: public }]
+      - [licensing, ptr<kontor.licensing.Licensing>, null, { access: public }]
     methods:
       # The UI directory: the first of `candidates` that exists (FW-11).
       - def:
@@ -111,6 +113,9 @@
             - decl: [board_new, ptr<kontor.transfers.TransferBoard>, { new: kontor.transfers.TransferBoard }]
             - call: [board_new.init, "${data_dir}/tmp/spool"]
             - set: [<.transfers, board_new]
+            - decl: [lic_new, ptr<kontor.licensing.Licensing>, { new: kontor.licensing.Licensing }]
+            - set: [lic_new.data_dir, data_dir]
+            - set: [<.licensing, lic_new]
             - call: [<.reload_graph]
             - if:
                 condition: { eq: [loaded, 0] }

@@ -1,0 +1,427 @@
+# kontor.license — the license check a tool runs before it starts.
+#
+# Import it from any aiml tool (aiml spec/21 §3.1, kontor installed in the venv):
+#
+#   - import: "@kontor/lib/license/license.aiml"
+#   ...
+#   - decl: [vendor, kontor.license.Vendor]
+#   - set: [vendor.product, "cosmos"]
+#   - set: [vendor.version, "1.4.0"]
+#   - set: [vendor.server, "https://licenses.example.com"]
+#   - set: [vendor.public_key, "<43 characters, GET /api/v1/license/public-key>"]
+#   - decl: [guard, ptr<kontor.license.Guard>, { new: kontor.license.Guard }]
+#   - set: [guard.vendor, vendor]
+#   - call: [guard.require]                        # exits with 3 without a license
+#
+# The flow (doc/spec/licensing.md §3):
+#   1. A cached lease that is signed by `public_key`, names this product and
+#      this machine, has not run out, and was fetched less than
+#      `refresh_hours` ago: start, no network.
+#   2. Otherwise ask the license server (POST /api/v1/license/check) with the
+#      customer's license key.  A new lease is stored and the tool starts.
+#   3. The server says no (revoked, expired, unknown key, too many
+#      machines): the cached lease is deleted and the tool stops.
+#   4. The server cannot be reached: a cached lease that is still valid keeps
+#      the tool running until `lease_until` (the grace period); without one
+#      the tool stops.
+# A clock set back behind the latest time this machine has seen
+# (`<product>.seen`, 5 minutes tolerance) never counts as a valid cache.
+#
+# Static-Check (aiml spec/49 §14): 2 models, 1 class (Guard).
+
+- import: "ed25519.aiml"
+- import: "../text.aiml"
+
+- namespace: kontor.license
+
+# What a tool says about itself.  Only `product`, `server` and `public_key`
+# are required; the public key is the vendor's and is compiled into the tool.
+- model:
+    name: Vendor
+    fields:
+      - [product, string, ""]
+      - [version, string, ""]
+      - [server, string, ""]          # base URL of the license server (a kontor)
+      - [public_key, string, ""]      # base64url Ed25519 key of that server
+      - [key_env, string, "KONTOR_LICENSE_KEY"]   # where the customer's key comes from
+      - [cache_dir, string, ""]       # "" = $KONTOR_LICENSE_DIR, $AIML_VENV/var/license, ~/.cache/kontor-license
+      - [machine, string, ""]         # "" = sha256 of /etc/machine-id (tests set it)
+      - [refresh_hours, i32, 24]      # a younger lease is used without asking
+      - [timeout_ms, i32, 5000]
+      - [contact, string, ""]         # shown when the check fails
+
+# The answer of `check`.
+- model:
+    name: Status
+    fields:
+      - [valid, i32, 0]               # 1 = licensed
+      - [reason, string, ""]          # ok | no_key | license_missing | license_expired | license_revoked
+                                      # | limit_reached | wrong_product | unreachable | bad_lease | clock | server_error
+      - [message, string, ""]
+      - [source, string, ""]          # cache | server
+      - [license_id, string, ""]
+      - [customer, string, ""]
+      - [plan, string, ""]
+      - [valid_until_ms, i64, 0]
+      - [lease_until_ms, i64, 0]
+      - [issued_ms, i64, 0]
+
+- def:
+    name: env_or
+    args: [[name, string], [fallback, string]]
+    return: string
+    body:
+      - decl: [envm, map<string:string>, sys.env]
+      - if:
+          condition: { call: [envm.contains, name] }
+          then:
+            - decl: [value, string, { call: [envm.get, name] }]
+            - decl: [trimmed, string, { call: [value.trim] }]
+            - if: { condition: { gt: [trimmed.len, 0] }, then: [{ return: [trimmed] }] }
+      - return: [fallback]
+
+- def:
+    name: cache_dir_of
+    args: [[vendor, kontor.license.Vendor]]
+    return: string
+    body:
+      - if: { condition: { gt: [vendor.cache_dir.len, 0] }, then: [{ return: [vendor.cache_dir] }] }
+      - decl: [from_env, string, { call: [kontor.license.env_or, "KONTOR_LICENSE_DIR", ""] }]
+      - if: { condition: { gt: [from_env.len, 0] }, then: [{ return: [from_env] }] }
+      - decl: [venv, string, { call: [kontor.license.env_or, "AIML_VENV", ""] }]
+      - if: { condition: { gt: [venv.len, 0] }, then: [{ return: ["${venv}/var/license"] }] }
+      - decl: [home, string, { call: [kontor.license.env_or, "HOME", ""] }]
+      - if: { condition: { gt: [home.len, 0] }, then: [{ return: ["${home}/.cache/kontor-license"] }] }
+      - return: ["./.kontor-license"]
+
+# This machine, as the server counts it: sha256 of the machine id, never the id.
+- def:
+    name: machine_of
+    args: [[vendor, kontor.license.Vendor]]
+    return: string
+    body:
+      - if: { condition: { gt: [vendor.machine.len, 0] }, then: [{ return: [vendor.machine] }] }
+      - decl: [ident, string, ""]
+      - decl: [sources, list<string>, ["/etc/machine-id", "/var/lib/dbus/machine-id", "/etc/hostname"]]
+      - decl: [idx, i32, 0]
+      - while:
+          condition: { and: [{ lt: [idx, sources.len] }, { eq: [ident.len, 0] }] }
+          body:
+            - decl: [src, string, { call: [sources.get, idx] }]
+            - if:
+                condition: { call: [io.exists, src] }
+                then:
+                  - decl: [content, string, { call: [io.read_file, src] }]
+                  - if: { condition: { neq: [content, null] }, then: [{ set: [ident, { call: [content.trim] }] }] }
+            - set: [idx, { +: [idx, 1] }]
+      - if: { condition: { eq: [ident.len, 0] }, then: [{ set: [ident, "unknown"] }] }
+      - return: [{ call: [hash.sha256, "kontor-license|${ident}"] }]
+
+# The customer's license key: $<key_env>, else <cache>/<product>.key, else <cache>/license.key.
+- def:
+    name: key_of
+    args: [[vendor, kontor.license.Vendor], [dir, string]]
+    return: string
+    body:
+      - decl: [from_env, string, { call: [kontor.license.env_or, vendor.key_env, ""] }]
+      - if: { condition: { gt: [from_env.len, 0] }, then: [{ return: [from_env] }] }
+      - decl: [files, list<string>, ["${dir}/${vendor.product}.key", "${dir}/license.key"]]
+      - decl: [idx, i32, 0]
+      - while:
+          condition: { lt: [idx, files.len] }
+          body:
+            - decl: [one, string, { call: [files.get, idx] }]
+            - if:
+                condition: { call: [io.exists, one] }
+                then:
+                  - decl: [content, string, { call: [io.read_file, one] }]
+                  - if:
+                      condition: { neq: [content, null] }
+                      then:
+                        - decl: [trimmed, string, { call: [content.trim] }]
+                        - if: { condition: { gt: [trimmed.len, 0] }, then: [{ return: [trimmed] }] }
+            - set: [idx, { +: [idx, 1] }]
+      - return: [""]
+
+- def:
+    name: fail
+    args: [[reason, string], [message, string]]
+    return: kontor.license.Status
+    body:
+      - decl: [out, kontor.license.Status]
+      - set: [out.reason, reason]
+      - set: [out.message, message]
+      - return: [out]
+
+# Checks a lease ("<payload base64url>.<signature base64url>") against the
+# vendor's key, the product, the machine and the time `now_ms`.
+- def:
+    name: verify_lease
+    args: [[vendor, kontor.license.Vendor], [lease, string], [machine, string], [now_ms, i64]]
+    return: kontor.license.Status
+    body:
+      - decl: [dot, i32, { call: [lease.index_of, "."] }]
+      - if: { condition: { lt: [dot, 1] }, then: [{ return: [{ call: [kontor.license.fail, "bad_lease", "the lease is not <payload>.<signature>"] }] }] }
+      - decl: [payload_b64, string, { call: [lease.substr, 0, dot] }]
+      - decl: [sig_b64, string, { call: [lease.substr, { +: [dot, 1] }] }]
+      - decl: [payload, string, { call: [base64.decode_str, payload_b64, 1] }]
+      - if: { condition: { eq: [payload, null] }, then: [{ return: [{ call: [kontor.license.fail, "bad_lease", "the lease payload is not base64url"] }] }] }
+      - if:
+          condition: { eq: [{ call: [kontor.license.ed25519_verify, vendor.public_key, payload, sig_b64] }, 0] }
+          then:
+            - return: [{ call: [kontor.license.fail, "bad_lease", "the lease signature does not match the vendor key"] }]
+      - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse, payload] }]
+      - decl: [perr, string, { call: [yaml.error, doc] }]
+      - if: { condition: { gt: [perr.len, 0] }, then: [{ return: [{ call: [kontor.license.fail, "bad_lease", "the lease payload is not JSON"] }] }] }
+      - decl: [root, ref<yaml_node>, { call: [yaml.root, doc] }]
+      - decl: [out, kontor.license.Status]
+      - set: [out.license_id, { call: [yaml.scalar, { call: [yaml.get, root, "license"] }] }]
+      - set: [out.customer, { call: [yaml.scalar, { call: [yaml.get, root, "customer"] }] }]
+      - set: [out.plan, { call: [yaml.scalar, { call: [yaml.get, root, "plan"] }] }]
+      - decl: [lease_machine, string, { call: [yaml.scalar, { call: [yaml.get, root, "machine"] }] }]
+      - decl: [valid_txt, string, { call: [yaml.scalar, { call: [yaml.get, root, "valid_until_ms"] }] }]
+      - decl: [lease_txt, string, { call: [yaml.scalar, { call: [yaml.get, root, "lease_until_ms"] }] }]
+      - decl: [issued_txt, string, { call: [yaml.scalar, { call: [yaml.get, root, "issued_ms"] }] }]
+      - decl: [has_product, i32, 0]
+      - decl: [products, ref<yaml_node>, { call: [yaml.get, root, "products"] }]
+      - decl: [count, i32, { call: [yaml.size, products] }]
+      - decl: [idx, i32, 0]
+      - while:
+          condition: { lt: [idx, count] }
+          body:
+            - if:
+                condition: { eq: [{ call: [yaml.scalar, { call: [yaml.item, products, idx] }] }, vendor.product] }
+                then:
+                  - set: [has_product, 1]
+            - set: [idx, { +: [idx, 1] }]
+      - call: [yaml.free, doc]
+      - if: { condition: { or: [{ eq: [valid_txt.len, 0] }, { eq: [lease_txt.len, 0] }] }, then: [{ return: [{ call: [kontor.license.fail, "bad_lease", "the lease has no end"] }] }] }
+      - decl: [valid_until, i64, valid_txt]
+      - decl: [lease_until, i64, lease_txt]
+      - decl: [issued, i64, 0]
+      - if: { condition: { gt: [issued_txt.len, 0] }, then: [{ set: [issued, issued_txt] }] }
+      - set: [out.valid_until_ms, valid_until]
+      - set: [out.lease_until_ms, lease_until]
+      - set: [out.issued_ms, issued]
+      - if:
+          condition: { eq: [has_product, 0] }
+          then:
+            - set: [out.reason, "wrong_product"]
+            - set: [out.message, "the license does not cover ${vendor.product}"]
+            - return: [out]
+      - if:
+          condition: { neq: [lease_machine, machine] }
+          then:
+            - set: [out.reason, "bad_lease"]
+            - set: [out.message, "the lease was issued for another machine"]
+            - return: [out]
+      - if:
+          condition: { ge: [now_ms, valid_until] }
+          then:
+            - set: [out.reason, "license_expired"]
+            - set: [out.message, "the license ended on ${{ call: [time.format_utc, valid_until] }} UTC"]
+            - return: [out]
+      - if:
+          condition: { ge: [now_ms, lease_until] }
+          then:
+            - set: [out.reason, "lease_expired"]
+            - set: [out.message, "the lease ran out on ${{ call: [time.format_utc, lease_until] }} UTC"]
+            - return: [out]
+      - set: [out.valid, 1]
+      - set: [out.reason, "ok"]
+      - return: [out]
+
+# The latest time this machine has seen for the product (0 = never).
+- def:
+    name: seen_of
+    args: [[dir, string], [product, string]]
+    return: i64
+    body:
+      - decl: [file, string, "${dir}/${product}.seen"]
+      - if: { condition: { not: [{ call: [io.exists, file] }] }, then: [{ return: [0] }] }
+      - decl: [content, string, { call: [io.read_file, file] }]
+      - if: { condition: { eq: [content, null] }, then: [{ return: [0] }] }
+      - decl: [trimmed, string, { call: [content.trim] }]
+      - if: { condition: { eq: [trimmed.len, 0] }, then: [{ return: [0] }] }
+      - decl: [seen, i64, trimmed]
+      - return: [seen]
+
+- def:
+    name: write_file
+    args: [[dir, string], [name, string], [content, string]]
+    body:
+      - call: [io.mkdir_all, dir]
+      - decl: [stamp, i64, { call: [time.now] }]
+      - decl: [stage, string, "${dir}/.${name}.${stamp}.part"]
+      - if:
+          condition: { eq: [{ call: [io.write_file, stage, content] }, 0] }
+          then:
+            - call: [io.rename, stage, "${dir}/${name}"]
+
+# Asks the server for a lease.  Returns the server's status (0 = no answer)
+# and puts the lease or the error code into `answer`.
+- def:
+    name: ask_server
+    args: [[vendor, kontor.license.Vendor], [key, string], [machine, string], [answer, map<string:string>]]
+    return: i32
+    body:
+      - decl: [server, string, { call: [kontor.license.env_or, "KONTOR_LICENSE_SERVER", vendor.server] }]
+      - if: { condition: { eq: [server.len, 0] }, then: [{ return: [0] }] }
+      - if: { condition: { call: [server.ends_with, "/"] }, then: [{ set: [server, { call: [server.substr, 0, { -: [server.len, 1] }] }] }] }
+      - decl: [body, string, "{\"product\":${{ call: [kontor.text.json_str, vendor.product] }},\"version\":${{ call: [kontor.text.json_str, vendor.version] }},\"machine\":${{ call: [kontor.text.json_str, machine] }}}"]
+      - decl: [dest, url, { call: [http.parse_url, "${server}/api/v1/license/check"] }]
+      - decl: [client, http_client_handle, { call: [http.new_request, "POST", dest] }]
+      - call: [client.headers.put, "Content-Type", "application/json"]
+      - call: [client.headers.put, "Authorization", "Bearer ${key}"]
+      - call: [client.headers.put, "User-Agent", "kontor-license/1 ${vendor.product}/${vendor.version}"]
+      - set: [client.body, body]
+      - set: [client.timeout, vendor.timeout_ms]
+      - set: [client.max_redirects, 0]
+      - decl: [resp, http_response_handle, { call: [client.send] }]
+      - call: [client.free]
+      - if: { condition: { eq: [resp, null] }, then: [{ return: [0] }] }
+      - decl: [code, i32, resp.status]
+      - decl: [text, string, resp.body]
+      - call: [resp.free]
+      - if: { condition: { eq: [text, null] }, then: [{ set: [text, ""] }] }
+      - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse, text] }]
+      - decl: [root, ref<yaml_node>, { call: [yaml.root, doc] }]
+      - call: [answer.put, "lease", { call: [yaml.scalar, { call: [yaml.get, root, "lease"] }] }]
+      - call: [answer.put, "code", { call: [yaml.scalar, { call: [yaml.get, root, "code"] }] }]
+      - call: [answer.put, "error", { call: [yaml.scalar, { call: [yaml.get, root, "error"] }] }]
+      - call: [yaml.free, doc]
+      - return: [code]
+
+# The whole check (see the top of this file).  Never exits.
+- def:
+    name: check
+    args: [[vendor, kontor.license.Vendor]]
+    return: kontor.license.Status
+    body:
+      - if:
+          condition: { or: [{ eq: [vendor.product.len, 0] }, { eq: [vendor.public_key.len, 0] }] }
+          then:
+            - return: [{ call: [kontor.license.fail, "bad_lease", "the tool sets no product or no public key"] }]
+      - decl: [dir, string, { call: [kontor.license.cache_dir_of, vendor] }]
+      - decl: [machine, string, { call: [kontor.license.machine_of, vendor] }]
+      - decl: [now_ms, i64, { call: [time.now] }]
+      - decl: [seen, i64, { call: [kontor.license.seen_of, dir, vendor.product] }]
+      - decl: [clock_back, i32, 0]
+      - if: { condition: { lt: [{ +: [now_ms, 300000] }, seen] }, then: [{ set: [clock_back, 1] }] }
+      - decl: [lease_file, string, "${dir}/${vendor.product}.lease"]
+      - decl: [cached, kontor.license.Status]
+      - set: [cached.reason, "no_lease"]
+      - if:
+          condition: { call: [io.exists, lease_file] }
+          then:
+            - decl: [stored, string, { call: [io.read_file, lease_file] }]
+            - if:
+                condition: { neq: [stored, null] }
+                then:
+                  - set: [cached, { call: [kontor.license.verify_lease, vendor, { call: [stored.trim] }, machine, now_ms] }]
+      - set: [cached.source, "cache"]
+      - if: { condition: { eq: [clock_back, 1] }, then: [{ set: [cached.valid, 0] }] }
+      - if:
+          condition: { lt: [now_ms, seen] }
+          then:
+            - set: [now_ms, seen]
+      - decl: [fresh_ms, i64, { "*": [vendor.refresh_hours, 3600000] }]
+      - if:
+          condition: { and: [{ eq: [cached.valid, 1] }, { lt: [{ -: [now_ms, cached.issued_ms] }, fresh_ms] }] }
+          then:
+            - call: [kontor.license.write_file, dir, "${vendor.product}.seen", "${now_ms}"]
+            - return: [cached]
+      - decl: [key, string, { call: [kontor.license.key_of, vendor, dir] }]
+      - if:
+          condition: { eq: [key.len, 0] }
+          then:
+            - if: { condition: { eq: [cached.valid, 1] }, then: [{ return: [cached] }] }
+            - return: [{ call: [kontor.license.fail, "no_key", "no license key: set the environment variable ${vendor.key_env} or put it into ${dir}/${vendor.product}.key"] }]
+      - decl: [answer, map<string:string>, {}]
+      - decl: [code, i32, { call: [kontor.license.ask_server, vendor, key, machine, answer] }]
+      - if:
+          condition: { eq: [code, 200] }
+          then:
+            - decl: [lease, string, { call: [answer.get, "lease"] }]
+            - decl: [online, kontor.license.Status, { call: [kontor.license.verify_lease, vendor, lease, machine, { call: [time.now] }] }]
+            - set: [online.source, "server"]
+            - if:
+                condition: { eq: [online.valid, 1] }
+                then:
+                  - call: [kontor.license.write_file, dir, "${vendor.product}.lease", lease]
+                  - call: [kontor.license.write_file, dir, "${vendor.product}.seen", "${now_ms}"]
+                  - return: [online]
+            - if:
+                condition: { eq: [online.reason, "lease_expired"] }
+                then:
+                  - set: [online.reason, "clock"]
+                  - set: [online.message, "the clock of this machine is wrong: a fresh lease is already over"]
+            - return: [online]
+      - if:
+          condition: { and: [{ ge: [code, 400] }, { lt: [code, 500] }] }
+          then:
+            # The server said no: stop now, even with a lease left.
+            - if: { condition: { call: [io.exists, lease_file] }, then: [{ call: [io.remove, lease_file] }] }
+            - decl: [why, string, { call: [answer.get, "code"] }]
+            - if: { condition: { eq: [why.len, 0] }, then: [{ set: [why, "license_missing"] }] }
+            - decl: [text, string, { call: [answer.get, "error"] }]
+            - if: { condition: { eq: [text.len, 0] }, then: [{ set: [text, "the license server refused the key (HTTP ${code})"] }] }
+            - return: [{ call: [kontor.license.fail, why, text] }]
+      # No answer or a server error: the grace period of the cached lease.
+      - if: { condition: { eq: [cached.valid, 1] }, then: [{ return: [cached] }] }
+      - if:
+          condition: { eq: [clock_back, 1] }
+          then:
+            - return: [{ call: [kontor.license.fail, "clock", "the clock of this machine was set back and the license server cannot be reached"] }]
+      - if:
+          condition: { eq: [code, 0] }
+          then:
+            - return: [{ call: [kontor.license.fail, "unreachable", "the license server cannot be reached and there is no valid lease on this machine"] }]
+      - return: [{ call: [kontor.license.fail, "server_error", "the license server answered HTTP ${code}"] }]
+
+# The check, with its result on stderr; exits with 3 when there is no license.
+# Returns the status for a tool that wants to show the customer's name.
+- def:
+    name: require
+    args: [[vendor, kontor.license.Vendor]]
+    return: kontor.license.Status
+    body:
+      - decl: [status, kontor.license.Status, { call: [kontor.license.check, vendor] }]
+      - if:
+          condition: { eq: [status.valid, 1] }
+          then:
+            - decl: [left_ms, i64, { -: [status.lease_until_ms, { call: [time.now] }] }]
+            - if:
+                condition: { and: [{ eq: [status.source, "cache"] }, { lt: [left_ms, 172800000] }] }
+                then:
+                  - call: [io.write, io.stderr, "${vendor.product}: license server not reachable; this machine may run until ${{ call: [time.format_utc, status.lease_until_ms] }} UTC\n"]
+            - return: [status]
+      - decl: [contact, string, ""]
+      - if: { condition: { gt: [vendor.contact.len, 0] }, then: [{ set: [contact, " (contact: ${vendor.contact})"] }] }
+      - call: [io.write, io.stderr, "${vendor.product}: no valid license: ${status.message} [${status.reason}]${contact}\n"]
+      - call: [sys.exit, 3]
+      - return: [status]
+
+# The check as an object, for a tool's main:
+#   - decl: [guard, ptr<kontor.license.Guard>, { new: kontor.license.Guard }]
+#   - set: [guard.vendor, vendor]
+#   - decl: [status, kontor.license.Status, { call: [guard.require] }]
+- class:
+    name: Guard
+    members:
+      - [vendor, kontor.license.Vendor, null, { access: public }]
+      - [last, kontor.license.Status, null, { access: public }]
+    methods:
+      - def:
+          name: check
+          return: kontor.license.Status
+          body:
+            - set: [<.last, { call: [kontor.license.check, <.vendor] }]
+            - return: [<.last]
+
+      - def:
+          name: require
+          return: kontor.license.Status
+          body:
+            - set: [<.last, { call: [kontor.license.require, <.vendor] }]
+            - return: [<.last]

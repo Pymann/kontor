@@ -1,0 +1,120 @@
+# kontor.license — Ed25519 signatures over OpenSSL's libcrypto, by FFI (aiml spec/35).
+#
+# Keys and signatures travel as base64url without padding (aiml spec/67 §2):
+#   private key  32 raw bytes   (43 characters)
+#   public key   32 raw bytes   (43 characters)
+#   signature    64 raw bytes   (86 characters)
+#
+# A program that imports this file links libcrypto (`"crypto"` in the
+# exodus.json linker libraries); every aiml runtime already depends on it.
+#
+# Static-Check (aiml spec/49 §14): no class, 5 functions.
+
+- extern: "C"
+  defs:
+    - def: { name: RAND_bytes, args: [[buf, ptr], [num, i32]], return: i32 }
+    - def: { name: EVP_PKEY_new_raw_private_key, args: [[kind, i32], [engine, ptr], [key, ptr], [keylen, i64]], return: ptr }
+    - def: { name: EVP_PKEY_new_raw_public_key, args: [[kind, i32], [engine, ptr], [key, ptr], [keylen, i64]], return: ptr }
+    - def: { name: EVP_PKEY_get_raw_public_key, args: [[pkey, ptr], [out, ptr], [outlen, ptr]], return: i32 }
+    - def: { name: EVP_PKEY_free, args: [[pkey, ptr]], return: void }
+    - def: { name: EVP_MD_CTX_new, args: [], return: ptr }
+    - def: { name: EVP_MD_CTX_free, args: [[ctx, ptr]], return: void }
+    - def: { name: EVP_DigestSignInit, args: [[ctx, ptr], [pctx, ptr], [md, ptr], [engine, ptr], [pkey, ptr]], return: i32 }
+    - def: { name: EVP_DigestSign, args: [[ctx, ptr], [sig, ptr], [siglen, ptr], [tbs, string], [tbslen, i64]], return: i32 }
+    - def: { name: EVP_DigestVerifyInit, args: [[ctx, ptr], [pctx, ptr], [md, ptr], [engine, ptr], [pkey, ptr]], return: i32 }
+    - def: { name: EVP_DigestVerify, args: [[ctx, ptr], [sig, ptr], [siglen, i64], [tbs, string], [tbslen, i64]], return: i32 }
+
+- namespace: kontor.license
+
+# EVP_PKEY_ED25519 (= NID_ED25519) in OpenSSL 1.1.1 and 3.x.
+- def:
+    name: ed25519_kind
+    return: i32
+    body:
+      - return: [1087]
+
+# A new private key: 32 bytes from OpenSSL's CSPRNG.  "" if it has none.
+- def:
+    name: ed25519_generate
+    return: string
+    body:
+      - decl: [seed, buffer<u8>]
+      - call: [seed.alloc, 32]
+      - call: [seed.zero]
+      - if:
+          condition: { neq: [{ call: [RAND_bytes, { call: [seed.ptr] }, 32] }, 1] }
+          then:
+            - return: [""]
+      - return: [{ call: [base64.url_encode, seed] }]
+
+# The public key of a private key; "" for a key that is not 32 bytes.
+- def:
+    name: ed25519_public_of
+    args: [[private_b64, string]]
+    return: string
+    body:
+      - decl: [seed, buffer<u8>, { call: [base64.url_decode, private_b64] }]
+      - if: { condition: { neq: [seed.len, 32] }, then: [{ return: [""] }] }
+      - decl: [pkey, ptr, { call: [EVP_PKEY_new_raw_private_key, { call: [kontor.license.ed25519_kind] }, null, { call: [seed.ptr] }, 32] }]
+      - if: { condition: { eq: [pkey, null] }, then: [{ return: [""] }] }
+      - decl: [pub_raw, buffer<u8>]
+      - call: [pub_raw.alloc, 32]
+      - call: [pub_raw.zero]
+      - decl: [len_cell, buffer<i64>]
+      - call: [len_cell.alloc, 8]
+      - call: [len_cell.push, 32]
+      - decl: [got, i32, { call: [EVP_PKEY_get_raw_public_key, pkey, { call: [pub_raw.ptr] }, { call: [len_cell.ptr] }] }]
+      - decl: [pub_len, i64, { call: [len_cell.get, 0] }]
+      - call: [EVP_PKEY_free, pkey]
+      - if: { condition: { or: [{ neq: [got, 1] }, { neq: [pub_len, 32] }] }, then: [{ return: [""] }] }
+      - return: [{ call: [base64.url_encode, pub_raw] }]
+
+# Signs `message` (its bytes as they are); "" on a bad key.
+- def:
+    name: ed25519_sign
+    args: [[private_b64, string], [message, string]]
+    return: string
+    body:
+      - decl: [seed, buffer<u8>, { call: [base64.url_decode, private_b64] }]
+      - if: { condition: { neq: [seed.len, 32] }, then: [{ return: [""] }] }
+      - decl: [pkey, ptr, { call: [EVP_PKEY_new_raw_private_key, { call: [kontor.license.ed25519_kind] }, null, { call: [seed.ptr] }, 32] }]
+      - if: { condition: { eq: [pkey, null] }, then: [{ return: [""] }] }
+      - decl: [sig_raw, buffer<u8>]
+      - call: [sig_raw.alloc, 64]
+      - call: [sig_raw.zero]
+      - decl: [len_cell, buffer<i64>]
+      - call: [len_cell.alloc, 8]
+      - call: [len_cell.push, 64]
+      - decl: [ctx, ptr, { call: [EVP_MD_CTX_new] }]
+      - decl: [done, i32, 0]
+      - if:
+          condition: { eq: [{ call: [EVP_DigestSignInit, ctx, null, null, null, pkey] }, 1] }
+          then:
+            - set: [done, { call: [EVP_DigestSign, ctx, { call: [sig_raw.ptr] }, { call: [len_cell.ptr] }, message, message.len] }]
+      - call: [EVP_MD_CTX_free, ctx]
+      - call: [EVP_PKEY_free, pkey]
+      - decl: [sig_len, i64, { call: [len_cell.get, 0] }]
+      - if: { condition: { or: [{ neq: [done, 1] }, { neq: [sig_len, 64] }] }, then: [{ return: [""] }] }
+      - return: [{ call: [base64.url_encode, sig_raw] }]
+
+# 1 when `signature_b64` is a valid signature of `message` by `public_b64`.
+- def:
+    name: ed25519_verify
+    args: [[public_b64, string], [message, string], [signature_b64, string]]
+    return: i32
+    body:
+      - decl: [pub_raw, buffer<u8>, { call: [base64.url_decode, public_b64] }]
+      - decl: [sig_raw, buffer<u8>, { call: [base64.url_decode, signature_b64] }]
+      - if: { condition: { or: [{ neq: [pub_raw.len, 32] }, { neq: [sig_raw.len, 64] }] }, then: [{ return: [0] }] }
+      - decl: [pkey, ptr, { call: [EVP_PKEY_new_raw_public_key, { call: [kontor.license.ed25519_kind] }, null, { call: [pub_raw.ptr] }, 32] }]
+      - if: { condition: { eq: [pkey, null] }, then: [{ return: [0] }] }
+      - decl: [ctx, ptr, { call: [EVP_MD_CTX_new] }]
+      - decl: [good, i32, 0]
+      - if:
+          condition: { eq: [{ call: [EVP_DigestVerifyInit, ctx, null, null, null, pkey] }, 1] }
+          then:
+            - set: [good, { call: [EVP_DigestVerify, ctx, { call: [sig_raw.ptr] }, 64, message, message.len] }]
+      - call: [EVP_MD_CTX_free, ctx]
+      - call: [EVP_PKEY_free, pkey]
+      - if: { condition: { eq: [good, 1] }, then: [{ return: [1] }] }
+      - return: [0]

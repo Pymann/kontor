@@ -1,0 +1,448 @@
+# kontor.licensing — kontor as license server (doc/spec/licensing.md).
+#
+# Storage below <data>/licensing/ (every file written atomically):
+#   signing.key            base64url Ed25519 private key, made on first use;
+#                          GET /api/v1/license/public-key gives its public half
+#   licenses/<id>          {"id","customer","contact","plan","products":[…],
+#                           "created_ms","valid_until_ms","lease_days",
+#                           "max_machines","status"}
+#   keys/<sha256(key)>     the license id — the key itself is never stored
+#   machines/<id>/<hash>   last_ms of a machine that fetched a lease
+#
+# A license key is "kl_" + 64 hex characters (256 bit), shown once.  It is
+# not a kontor API token: it opens POST /api/v1/license/check and nothing else.
+#
+# Static-Check (aiml spec/49 §14): 1 class.
+
+- import: "license/ed25519.aiml"
+- import: "store.aiml"
+- import: "text.aiml"
+- import: "exchange.aiml"
+- import: "auth.aiml"
+
+- namespace: kontor.licensing
+
+# One license as stored (LIC-01).  `products` is comma-separated here and a
+# JSON list on disk.
+- model:
+    name: LicenseRecord
+    fields:
+      - [lic_id, string, ""]
+      - [customer, string, ""]
+      - [contact, string, ""]
+      - [plan, string, "trial"]
+      - [products, string, ""]
+      - [created_ms, i64, 0]
+      - [until_ms, i64, 0]
+      - [lease_days, i32, 1]
+      - [max_machines, i32, 0]
+      - [status, string, "active"]
+
+- def:
+    name: record_json
+    args: [[rec, kontor.licensing.LicenseRecord]]
+    return: string
+    body:
+      - return: ["{\"id\":\"${rec.lic_id}\",\"customer\":${{ call: [kontor.text.json_str, rec.customer] }},\"contact\":${{ call: [kontor.text.json_str, rec.contact] }},\"plan\":\"${rec.plan}\",\"products\":${{ call: [kontor.auth.csv_json, rec.products] }},\"created_ms\":${rec.created_ms},\"valid_until_ms\":${rec.until_ms},\"lease_days\":${rec.lease_days},\"max_machines\":${rec.max_machines},\"status\":\"${rec.status}\"}"]
+
+# The stored JSON as a record; lic_id "" when `raw` is empty.
+- def:
+    name: parse_record
+    args: [[raw, string]]
+    return: kontor.licensing.LicenseRecord
+    body:
+      - decl: [rec, kontor.licensing.LicenseRecord]
+      - if: { condition: { eq: [raw.len, 0] }, then: [{ return: [rec] }] }
+      - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse, raw] }]
+      - decl: [root, ref<yaml_node>, { call: [yaml.root, doc] }]
+      - set: [rec.lic_id, { call: [yaml.scalar, { call: [yaml.get, root, "id"] }] }]
+      - set: [rec.customer, { call: [yaml.scalar, { call: [yaml.get, root, "customer"] }] }]
+      - set: [rec.contact, { call: [yaml.scalar, { call: [yaml.get, root, "contact"] }] }]
+      - set: [rec.plan, { call: [yaml.scalar, { call: [yaml.get, root, "plan"] }] }]
+      - set: [rec.products, { call: [kontor.auth.seq_csv, { call: [yaml.get, root, "products"] }] }]
+      - set: [rec.status, { call: [yaml.scalar, { call: [yaml.get, root, "status"] }] }]
+      - decl: [created_txt, string, { call: [yaml.scalar, { call: [yaml.get, root, "created_ms"] }] }]
+      - decl: [until_txt, string, { call: [yaml.scalar, { call: [yaml.get, root, "valid_until_ms"] }] }]
+      - decl: [lease_txt, string, { call: [yaml.scalar, { call: [yaml.get, root, "lease_days"] }] }]
+      - decl: [max_txt, string, { call: [yaml.scalar, { call: [yaml.get, root, "max_machines"] }] }]
+      - call: [yaml.free, doc]
+      - decl: [created_ms, i64, created_txt]
+      - decl: [until_ms, i64, until_txt]
+      - decl: [lease_days, i32, lease_txt]
+      - decl: [max_machines, i32, max_txt]
+      - set: [rec.created_ms, created_ms]
+      - set: [rec.until_ms, until_ms]
+      - set: [rec.lease_days, lease_days]
+      - set: [rec.max_machines, max_machines]
+      - return: [rec]
+
+- class:
+    name: Licensing
+    members:
+      - [data_dir, string, "./data", { access: public }]
+      - [day_ms, i64, 86400000, { access: public }]
+    methods:
+      - def:
+          name: dir
+          return: string
+          body:
+            - return: ["${<.data_dir}/licensing"]
+
+      # The server's private key, made on first use.
+      - def:
+          name: signing_key
+          return: string
+          body:
+            - decl: [key_file, string, "${{ call: [<.dir] }}/signing.key"]
+            - decl: [stored, string, { call: [kontor.store.read_text, key_file] }]
+            - if: { condition: { eq: [stored.len, 43] }, then: [{ return: [stored] }] }
+            - decl: [fresh, string, { call: [kontor.license.ed25519_generate] }]
+            - if: { condition: { eq: [fresh.len, 0] }, then: [{ return: [""] }] }
+            - call: [kontor.store.write_text, <.data_dir, { call: [<.dir] }, "signing.key", fresh]
+            - return: [fresh]
+
+      - def:
+          name: public_key
+          return: string
+          body:
+            - return: [{ call: [kontor.license.ed25519_public_of, { call: [<.signing_key] }] }]
+
+      - def:
+          name: license_path
+          args: [[lic_id, string]]
+          return: string
+          body:
+            - return: ["${{ call: [<.dir] }}/licenses/${lic_id}"]
+
+      - def:
+          name: valid_id
+          args: [[lic_id, string]]
+          return: i32
+          body:
+            - if: { condition: { not: [{ call: [lic_id.starts_with, "lic-"] }] }, then: [{ return: [0] }] }
+            - return: [{ call: [kontor.auth.valid_name, lic_id] }]
+
+      # The license record as JSON, "" when there is none.
+      - def:
+          name: record
+          args: [[lic_id, string]]
+          return: string
+          body:
+            - if: { condition: { eq: [{ call: [<.valid_id, lic_id] }, 0] }, then: [{ return: [""] }] }
+            - return: [{ call: [kontor.store.read_text, { call: [<.license_path, lic_id] }] }]
+
+      # Number of machines that fetched a lease for the license.
+      - def:
+          name: machine_count
+          args: [[lic_id, string]]
+          return: i32
+          body:
+            - decl: [files, list<string>, { call: [kontor.store.list_files, "${{ call: [<.dir] }}/machines/${lic_id}"] }]
+            - return: [files.len]
+
+      # A record with the fields kontor adds when it shows one.
+      - def:
+          name: view
+          args: [[lic_id, string]]
+          return: string
+          body:
+            - decl: [rec, kontor.licensing.LicenseRecord, { call: [<.load, lic_id] }]
+            - if: { condition: { eq: [rec.lic_id.len, 0] }, then: [{ return: [""] }] }
+            - decl: [until_ms, i64, rec.until_ms]
+            - decl: [status, string, rec.status]
+            - decl: [raw, string, { call: [kontor.licensing.record_json, rec] }]
+            - decl: [now_ms, i64, { call: [time.now] }]
+            - decl: [left, i64, 0]
+            - if: { condition: { gt: [until_ms, now_ms] }, then: [{ set: [left, { "/": [{ +: [{ -: [until_ms, now_ms] }, { -: [<.day_ms, 1] }] }, <.day_ms] }] }] }
+            - decl: [state, string, status]
+            - if: { condition: { and: [{ eq: [status, "active"] }, { le: [until_ms, now_ms] }] }, then: [{ set: [state, "expired"] }] }
+            - decl: [body, string, { call: [raw.substr, 0, { -: [raw.len, 1] }] }]
+            - return: ["${body},\"state\":\"${state}\",\"days_left\":${left},\"valid_until\":${{ call: [kontor.text.json_str, { call: [time.format_utc, until_ms] }] }},\"machines\":${{ call: [<.machine_count, lic_id] }}}"]
+
+      - def:
+          name: list_json
+          return: string
+          body:
+            - decl: [ids, list<string>, { call: [kontor.store.list_files, "${{ call: [<.dir] }}/licenses"] }]
+            - decl: [out, string, "["]
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, ids.len] }
+                body:
+                  - decl: [one, string, { call: [<.view, { call: [ids.get, idx] }] }]
+                  - if:
+                      condition: { gt: [one.len, 0] }
+                      then:
+                        - if: { condition: { gt: [out.len, 1] }, then: [{ set: [out, "${out},"] }] }
+                        - set: [out, "${out}${one}"]
+                  - set: [idx, { +: [idx, 1] }]
+            - return: ["${out}]"]
+
+      - def:
+          name: load
+          args: [[lic_id, string]]
+          return: kontor.licensing.LicenseRecord
+          body:
+            - return: [{ call: [kontor.licensing.parse_record, { call: [<.record, lic_id] }] }]
+
+      - def:
+          name: write_record
+          args: [[rec, kontor.licensing.LicenseRecord]]
+          body:
+            - call: [kontor.store.write_text, <.data_dir, "${{ call: [<.dir] }}/licenses", rec.lic_id, { call: [kontor.licensing.record_json, rec] }]
+
+      # Rewrites one license with a new end and/or status (0 / "" keep them).
+      - def:
+          name: update
+          args: [[lic_id, string], [until_ms, i64], [status, string]]
+          return: i32
+          body:
+            - decl: [rec, kontor.licensing.LicenseRecord, { call: [<.load, lic_id] }]
+            - if: { condition: { eq: [rec.lic_id.len, 0] }, then: [{ return: [0] }] }
+            - if: { condition: { gt: [until_ms, 0] }, then: [{ set: [rec.until_ms, until_ms] }] }
+            - if: { condition: { gt: [status.len, 0] }, then: [{ set: [rec.status, status] }] }
+            - call: [<.write_record, rec]
+            - return: [1]
+
+      # Creates a license from `spec` (customer, contact, plan, products,
+      # lease_days, max_machines) running `days` from now.  Returns
+      # "<id>:<key>" or "!<reason>".
+      - def:
+          name: create
+          args: [[spec, kontor.licensing.LicenseRecord], [days, i32]]
+          return: string
+          static_off: ["str_cmp"]
+          body:
+            - decl: [rec, kontor.licensing.LicenseRecord, spec]
+            - set: [rec.customer, { call: [spec.customer.trim] }]
+            - if: { condition: { eq: [rec.customer.len, 0] }, then: [{ return: ["!customer is required"] }] }
+            - if: { condition: { and: [{ neq: [rec.plan, "trial"] }, { neq: [rec.plan, "annual"] }] }, then: [{ return: ["!plan must be trial or annual"] }] }
+            - if: { condition: { eq: [rec.products.len, 0] }, then: [{ return: ["!products must name at least one product"] }] }
+            - if: { condition: { or: [{ lt: [days, 1] }, { gt: [days, 3660] }] }, then: [{ return: ["!days must be 1..3660"] }] }
+            - if: { condition: { or: [{ lt: [rec.lease_days, 1] }, { gt: [rec.lease_days, 90] }] }, then: [{ return: ["!lease_days must be 1..90"] }] }
+            - if: { condition: { lt: [rec.max_machines, 0] }, then: [{ return: ["!max_machines must be 0 (no limit) or more"] }] }
+            - set: [rec.lic_id, "lic-${{ call: [math.random_hex, 6] }}"]
+            - decl: [secret, string, "kl_${{ call: [math.random_hex, 32] }}"]
+            - decl: [now_ms, i64, { call: [time.now] }]
+            - set: [rec.created_ms, now_ms]
+            - set: [rec.until_ms, { +: [now_ms, { "*": [<.day_ms, days] }] }]
+            - set: [rec.status, "active"]
+            - call: [<.write_record, rec]
+            - call: [kontor.store.write_text, <.data_dir, "${{ call: [<.dir] }}/keys", { call: [hash.sha256, secret] }, rec.lic_id]
+            - return: ["${rec.lic_id}:${secret}"]
+
+      # The license id of a key, "" for an unknown one.
+      - def:
+          name: id_of_key
+          args: [[secret, string]]
+          return: string
+          body:
+            - if: { condition: { or: [{ not: [{ call: [secret.starts_with, "kl_"] }] }, { neq: [secret.len, 67] }] }, then: [{ return: [""] }] }
+            - return: [{ call: [kontor.store.read_text, "${{ call: [<.dir] }}/keys/${{ call: [hash.sha256, secret] }}"] }]
+
+      # POST /api/v1/license/check — the lease for one machine, or why not.
+      # Answers into `xch`; returns the status it sent.
+      - def:
+          name: check
+          args: [[xch, ref<kontor.http.Exchange>]]
+          return: i32
+          body:
+            - decl: [auth, string, { call: [xch.header, "authorization"] }]
+            - decl: [secret, string, ""]
+            - if:
+                condition: { call: [auth.starts_with, "Bearer "] }
+                then:
+                  - decl: [bearer, string, { call: [auth.substr, 7] }]
+                  - set: [secret, { call: [bearer.trim] }]
+            - decl: [lic_id, string, { call: [<.id_of_key, secret] }]
+            - decl: [rec, kontor.licensing.LicenseRecord, { call: [<.load, lic_id] }]
+            - if:
+                condition: { eq: [rec.lic_id.len, 0] }
+                then:
+                  - return: [{ call: [<.refuse, xch, 401, "license_missing", "unknown license key"] }]
+            - decl: [req_doc, ptr<yaml_doc>, { call: [yaml.parse, { call: [xch.text] }] }]
+            - decl: [req_root, ref<yaml_node>, { call: [yaml.root, req_doc] }]
+            - decl: [product, string, { call: [yaml.scalar, { call: [yaml.get, req_root, "product"] }] }]
+            - decl: [version, string, { call: [yaml.scalar, { call: [yaml.get, req_root, "version"] }] }]
+            - decl: [machine, string, { call: [yaml.scalar, { call: [yaml.get, req_root, "machine"] }] }]
+            - call: [yaml.free, req_doc]
+            - if:
+                condition: { or: [{ neq: [machine.len, 64] }, { eq: [{ call: [kontor.text.safe_segment, machine] }, 0] }] }
+                then:
+                  - return: [{ call: [<.refuse, xch, 400, "bad_request", "machine must be a sha256 hex digest"] }]
+            - decl: [customer, string, rec.customer]
+            - decl: [plan, string, rec.plan]
+            - decl: [status, string, rec.status]
+            - decl: [products, string, rec.products]
+            - decl: [until_ms, i64, rec.until_ms]
+            - decl: [lease_days, i64, rec.lease_days]
+            - decl: [max_machines, i32, rec.max_machines]
+            - decl: [now_ms, i64, { call: [time.now] }]
+            - if:
+                condition: { eq: [status, "revoked"] }
+                then:
+                  - return: [{ call: [<.refuse, xch, 403, "license_revoked", "the license ${lic_id} was revoked"] }]
+            - if:
+                condition: { le: [until_ms, now_ms] }
+                then:
+                  - return: [{ call: [<.refuse, xch, 403, "license_expired", "the license ${lic_id} ended on ${{ call: [time.format_utc, until_ms] }} UTC"] }]
+            - decl: [covered, list<string>, { call: [kontor.auth.csv_list, products] }]
+            - decl: [has_product, i32, 0]
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, covered.len] }
+                body:
+                  - if: { condition: { eq: [{ call: [covered.get, idx] }, product] }, then: [{ set: [has_product, 1] }] }
+                  - set: [idx, { +: [idx, 1] }]
+            - if:
+                condition: { eq: [has_product, 0] }
+                then:
+                  - return: [{ call: [<.refuse, xch, 403, "wrong_product", "the license ${lic_id} does not cover ${product}"] }]
+            - decl: [machine_dir, string, "${{ call: [<.dir] }}/machines/${lic_id}"]
+            - decl: [known, i32, { call: [io.exists, "${machine_dir}/${machine}"] }]
+            - if:
+                condition: { and: [{ eq: [known, 0] }, { gt: [max_machines, 0] }, { ge: [{ call: [<.machine_count, lic_id] }, max_machines] }] }
+                then:
+                  - return: [{ call: [<.refuse, xch, 403, "limit_reached", "the license ${lic_id} is in use on ${max_machines} machines already"] }]
+            - call: [kontor.store.write_text, <.data_dir, machine_dir, machine, "${now_ms}"]
+            - decl: [lease_until, i64, { +: [now_ms, { "*": [<.day_ms, lease_days] }] }]
+            - if: { condition: { gt: [lease_until, until_ms] }, then: [{ set: [lease_until, until_ms] }] }
+            - decl: [payload, string, "{\"v\":1,\"license\":\"${lic_id}\",\"customer\":${{ call: [kontor.text.json_str, customer] }},\"plan\":\"${plan}\",\"products\":${{ call: [kontor.auth.csv_json, products] }},\"product\":${{ call: [kontor.text.json_str, product] }},\"version\":${{ call: [kontor.text.json_str, version] }},\"machine\":\"${machine}\",\"issued_ms\":${now_ms},\"lease_until_ms\":${lease_until},\"valid_until_ms\":${until_ms}}"]
+            - decl: [signature, string, { call: [kontor.license.ed25519_sign, { call: [<.signing_key] }, payload] }]
+            - if:
+                condition: { eq: [signature.len, 0] }
+                then:
+                  - return: [{ call: [<.refuse, xch, 500, "internal", "cannot sign the lease"] }]
+            - decl: [lease, string, "${{ call: [base64.url_encode, payload] }}.${signature}"]
+            - call: [xch.json, 200, "{\"lease\":\"${lease}\",\"license\":\"${lic_id}\",\"customer\":${{ call: [kontor.text.json_str, customer] }},\"plan\":\"${plan}\",\"valid_until_ms\":${until_ms},\"lease_until_ms\":${lease_until}}"]
+            - return: [200]
+
+      - def:
+          name: refuse
+          args: [[xch, ref<kontor.http.Exchange>], [status, i32], [code, string], [message, string]]
+          return: i32
+          body:
+            - call: [xch.json, status, "{\"error\":${{ call: [kontor.text.json_str, message] }},\"code\":\"${code}\"}"]
+            - return: [status]
+
+      # POST /api/v1/licenses {customer, contact?, plan, products[], days?,
+      # lease_days?, max_machines?} → the license with its key, shown once.
+      - def:
+          name: http_create
+          args: [[xch, ref<kontor.http.Exchange>]]
+          body:
+            - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse, { call: [xch.text] }] }]
+            - decl: [root, ref<yaml_node>, { call: [yaml.root, doc] }]
+            - decl: [customer, string, { call: [yaml.scalar, { call: [yaml.get, root, "customer"] }] }]
+            - decl: [contact, string, { call: [yaml.scalar, { call: [yaml.get, root, "contact"] }] }]
+            - decl: [plan, string, { call: [yaml.scalar, { call: [yaml.get, root, "plan"] }] }]
+            - decl: [products, string, { call: [kontor.auth.seq_csv, { call: [yaml.get, root, "products"] }] }]
+            - decl: [days_txt, string, { call: [yaml.scalar, { call: [yaml.get, root, "days"] }] }]
+            - decl: [lease_txt, string, { call: [yaml.scalar, { call: [yaml.get, root, "lease_days"] }] }]
+            - decl: [max_txt, string, { call: [yaml.scalar, { call: [yaml.get, root, "max_machines"] }] }]
+            - call: [yaml.free, doc]
+            - if: { condition: { eq: [plan.len, 0] }, then: [{ set: [plan, "trial"] }] }
+            # A trial runs 30 days with leases of 1 day, so that it ends on
+            # time; a year runs 365 days with leases of 7 days.
+            - decl: [days, i32, 30]
+            - decl: [lease_days, i32, 1]
+            - if:
+                condition: { eq: [plan, "annual"] }
+                then:
+                  - set: [days, 365]
+                  - set: [lease_days, 7]
+            - if: { condition: { gt: [days_txt.len, 0] }, then: [{ set: [days, days_txt] }] }
+            - if: { condition: { gt: [lease_txt.len, 0] }, then: [{ set: [lease_days, lease_txt] }] }
+            - decl: [max_machines, i32, 0]
+            - if: { condition: { gt: [max_txt.len, 0] }, then: [{ set: [max_machines, max_txt] }] }
+            - decl: [spec, kontor.licensing.LicenseRecord]
+            - set: [spec.customer, customer]
+            - set: [spec.contact, contact]
+            - set: [spec.plan, plan]
+            - set: [spec.products, products]
+            - set: [spec.lease_days, lease_days]
+            - set: [spec.max_machines, max_machines]
+            - decl: [made, string, { call: [<.create, spec, days] }]
+            - if:
+                condition: { call: [made.starts_with, "!"] }
+                then:
+                  - call: [xch.error, 400, { call: [made.substr, 1] }]
+                  - return: []
+            - decl: [colon, i32, { call: [made.index_of, ":"] }]
+            - decl: [lic_id, string, { call: [made.substr, 0, colon] }]
+            - decl: [secret, string, { call: [made.substr, { +: [colon, 1] }] }]
+            - decl: [shown, string, { call: [<.view, lic_id] }]
+            - call: [xch.json, 201, "{\"license\":${shown},\"key\":\"${secret}\"}"]
+
+      - def:
+          name: http_list
+          args: [[xch, ref<kontor.http.Exchange>]]
+          body:
+            - call: [xch.json, 200, "{\"licenses\":${{ call: [<.list_json] }}}"]
+
+      - def:
+          name: http_get
+          args: [[xch, ref<kontor.http.Exchange>]]
+          body:
+            - decl: [shown, string, { call: [<.view, { call: [xch.param, "id"] }] }]
+            - if:
+                condition: { eq: [shown.len, 0] }
+                then:
+                  - call: [xch.error, 404, "no such license"]
+                  - return: []
+            - call: [xch.json, 200, shown]
+
+      # POST /api/v1/licenses/<id>/extend {days} — from the current end, or
+      # from today when it is already over.  A revoked license stays revoked.
+      - def:
+          name: http_extend
+          args: [[xch, ref<kontor.http.Exchange>]]
+          body:
+            - decl: [lic_id, string, { call: [xch.param, "id"] }]
+            - decl: [rec, kontor.licensing.LicenseRecord, { call: [<.load, lic_id] }]
+            - if:
+                condition: { eq: [rec.lic_id.len, 0] }
+                then:
+                  - call: [xch.error, 404, "no such license"]
+                  - return: []
+            - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse, { call: [xch.text] }] }]
+            - decl: [days_txt, string, { call: [yaml.scalar, { call: [yaml.get, { call: [yaml.root, doc] }, "days"] }] }]
+            - call: [yaml.free, doc]
+            - decl: [days, i32, 365]
+            - if: { condition: { gt: [days_txt.len, 0] }, then: [{ set: [days, days_txt] }] }
+            - if:
+                condition: { or: [{ lt: [days, 1] }, { gt: [days, 3660] }] }
+                then:
+                  - call: [xch.error, 400, "days must be 1..3660"]
+                  - return: []
+            - decl: [from_ms, i64, rec.until_ms]
+            - decl: [now_ms, i64, { call: [time.now] }]
+            - if: { condition: { lt: [from_ms, now_ms] }, then: [{ set: [from_ms, now_ms] }] }
+            - call: [<.update, lic_id, { +: [from_ms, { "*": [<.day_ms, days] }] }, ""]
+            - call: [xch.json, 200, { call: [<.view, lic_id] }]
+
+      # POST /api/v1/licenses/<id>/revoke — no new leases from now on; the
+      # leases already out run until their lease_until (at most lease_days).
+      - def:
+          name: http_revoke
+          args: [[xch, ref<kontor.http.Exchange>]]
+          body:
+            - decl: [lic_id, string, { call: [xch.param, "id"] }]
+            - if:
+                condition: { eq: [{ call: [<.update, lic_id, 0, "revoked"] }, 0] }
+                then:
+                  - call: [xch.error, 404, "no such license"]
+                  - return: []
+            - call: [xch.json, 200, { call: [<.view, lic_id] }]
+
+      - def:
+          name: http_public_key
+          args: [[xch, ref<kontor.http.Exchange>]]
+          body:
+            - decl: [pub_key, string, { call: [<.public_key] }]
+            - if:
+                condition: { eq: [pub_key.len, 0] }
+                then:
+                  - call: [xch.error, 500, "no signing key"]
+                  - return: []
+            - call: [xch.json, 200, "{\"algorithm\":\"ed25519\",\"public_key\":\"${pub_key}\"}"]

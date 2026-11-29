@@ -484,6 +484,77 @@
       - call: [g_api.catalog_generic, xch]
       - call: [g_lock.release]
 
+# ── licenses (doc/spec/licensing.md): managing them needs admin; the check
+# (the license key is its credential) and the public key are open.
+
+- def:
+    name: on_license_create
+    args: [[req, http_request_handle], [resp, http_response_handle]]
+    body:
+      - call: [g_lock.acquire]
+      - decl: [xch, ptr<kontor.http.Exchange>, { call: [wrap, req, resp] }]
+      - decl: [who, kontor.auth.Principal, { call: [g_api.authorize, xch, "admin"] }]
+      - if: { condition: { eq: [who.valid, 1] }, then: [{ call: [g_api.licensing.http_create, xch] }] }
+      - call: [g_lock.release]
+
+- def:
+    name: on_license_list
+    args: [[req, http_request_handle], [resp, http_response_handle]]
+    body:
+      - call: [g_lock.acquire]
+      - decl: [xch, ptr<kontor.http.Exchange>, { call: [wrap, req, resp] }]
+      - decl: [who, kontor.auth.Principal, { call: [g_api.authorize, xch, "admin"] }]
+      - if: { condition: { eq: [who.valid, 1] }, then: [{ call: [g_api.licensing.http_list, xch] }] }
+      - call: [g_lock.release]
+
+- def:
+    name: on_license_get
+    args: [[req, http_request_handle], [resp, http_response_handle]]
+    body:
+      - call: [g_lock.acquire]
+      - decl: [xch, ptr<kontor.http.Exchange>, { call: [wrap, req, resp] }]
+      - decl: [who, kontor.auth.Principal, { call: [g_api.authorize, xch, "admin"] }]
+      - if: { condition: { eq: [who.valid, 1] }, then: [{ call: [g_api.licensing.http_get, xch] }] }
+      - call: [g_lock.release]
+
+- def:
+    name: on_license_extend
+    args: [[req, http_request_handle], [resp, http_response_handle]]
+    body:
+      - call: [g_lock.acquire]
+      - decl: [xch, ptr<kontor.http.Exchange>, { call: [wrap, req, resp] }]
+      - decl: [who, kontor.auth.Principal, { call: [g_api.authorize, xch, "admin"] }]
+      - if: { condition: { eq: [who.valid, 1] }, then: [{ call: [g_api.licensing.http_extend, xch] }] }
+      - call: [g_lock.release]
+
+- def:
+    name: on_license_revoke
+    args: [[req, http_request_handle], [resp, http_response_handle]]
+    body:
+      - call: [g_lock.acquire]
+      - decl: [xch, ptr<kontor.http.Exchange>, { call: [wrap, req, resp] }]
+      - decl: [who, kontor.auth.Principal, { call: [g_api.authorize, xch, "admin"] }]
+      - if: { condition: { eq: [who.valid, 1] }, then: [{ call: [g_api.licensing.http_revoke, xch] }] }
+      - call: [g_lock.release]
+
+- def:
+    name: on_license_check
+    args: [[req, http_request_handle], [resp, http_response_handle]]
+    body:
+      - call: [g_lock.acquire]
+      - decl: [xch, ptr<kontor.http.Exchange>, { call: [wrap, req, resp] }]
+      - call: [g_api.licensing.check, xch]
+      - call: [g_lock.release]
+
+- def:
+    name: on_license_public_key
+    args: [[req, http_request_handle], [resp, http_response_handle]]
+    body:
+      - call: [g_lock.acquire]
+      - decl: [xch, ptr<kontor.http.Exchange>, { call: [wrap, req, resp] }]
+      - call: [g_api.licensing.http_public_key, xch]
+      - call: [g_lock.release]
+
 - def:
     name: on_retention_get
     args: [[req, http_request_handle], [resp, http_response_handle]]
@@ -814,6 +885,13 @@
       - call: [srv.route, "POST", "/api/v1/tokens", on_token_create]
       - call: [srv.route, "GET", "/api/v1/tokens", on_token_list]
       - call: [srv.route, "DELETE", "/api/v1/tokens/:id", on_token_revoke]
+      - call: [srv.route, "POST", "/api/v1/licenses", on_license_create]
+      - call: [srv.route, "GET", "/api/v1/licenses", on_license_list]
+      - call: [srv.route, "GET", "/api/v1/licenses/:id", on_license_get]
+      - call: [srv.route, "POST", "/api/v1/licenses/:id/extend", on_license_extend]
+      - call: [srv.route, "POST", "/api/v1/licenses/:id/revoke", on_license_revoke]
+      - call: [srv.route, "POST", "/api/v1/license/check", on_license_check]
+      - call: [srv.route, "GET", "/api/v1/license/public-key", on_license_public_key]
       - call: [srv.route, "POST", "/api/v1/users", on_user_put]
       - call: [srv.route, "GET", "/api/v1/users", on_user_list]
       - call: [srv.route, "DELETE", "/api/v1/users/:name", on_user_delete]
