@@ -1,0 +1,44 @@
+# kontor.license — the vendor data of the Pymann tools (cosmos, ufo, kontor).
+#
+# The three tools are sold as one bundle (LICENSE §3a); each one checks its
+# own product name against the same license server:
+#
+#   - import: "@kontor/lib/license/pymann.aiml"
+#   - decl: [guard, ptr<kontor.license.Guard>, { new: kontor.license.Guard }]
+#   - set: [guard.vendor, { call: [kontor.license.pymann_vendor, "cosmos", "0.1.0"] }]
+#   - call: [guard.require]
+#
+# PYMANN_SERVER and PYMANN_PUBLIC_KEY are the license kontor and its key
+# (GET <server>/api/v1/license/public-key).  While the key is empty the check
+# is off (`enforce` 0): the tools run as before.  Filling both in switches it
+# on for every build made from then on (doc/spec/licensing.md §6).
+
+- import: "license.aiml"
+
+- namespace: kontor.license
+
+- def:
+    name: pymann_server
+    return: string
+    body:
+      - return: [""]
+
+- def:
+    name: pymann_public_key
+    return: string
+    body:
+      - return: [""]
+
+- def:
+    name: pymann_vendor
+    args: [[product, string], [version, string]]
+    return: kontor.license.Vendor
+    body:
+      - decl: [vendor, kontor.license.Vendor]
+      - set: [vendor.product, product]
+      - set: [vendor.version, version]
+      - set: [vendor.server, { call: [kontor.license.pymann_server] }]
+      - set: [vendor.public_key, { call: [kontor.license.pymann_public_key] }]
+      - set: [vendor.contact, "the contact in LICENSE §3a"]
+      - if: { condition: { eq: [vendor.public_key.len, 0] }, then: [{ set: [vendor.enforce, 0] }] }
+      - return: [vendor]

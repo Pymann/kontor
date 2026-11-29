@@ -49,6 +49,7 @@
       - [refresh_hours, i32, 24]      # a younger lease is used without asking
       - [timeout_ms, i32, 5000]
       - [contact, string, ""]         # shown when the check fails
+      - [enforce, i32, 1]             # 0 = no check (a vendor without a key yet)
 
 # The answer of `check`.
 - model:
@@ -299,6 +300,14 @@
     return: kontor.license.Status
     body:
       - if:
+          condition: { eq: [vendor.enforce, 0] }
+          then:
+            - decl: [off, kontor.license.Status]
+            - set: [off.valid, 1]
+            - set: [off.reason, "unchecked"]
+            - set: [off.message, "the vendor has not switched the license check on"]
+            - return: [off]
+      - if:
           condition: { or: [{ eq: [vendor.product.len, 0] }, { eq: [vendor.public_key.len, 0] }] }
           then:
             - return: [{ call: [kontor.license.fail, "bad_lease", "the tool sets no product or no public key"] }]
@@ -387,6 +396,7 @@
     return: kontor.license.Status
     body:
       - decl: [status, kontor.license.Status, { call: [kontor.license.check, vendor] }]
+      - if: { condition: { eq: [status.reason, "unchecked"] }, then: [{ return: [status] }] }
       - if:
           condition: { eq: [status.valid, 1] }
           then:

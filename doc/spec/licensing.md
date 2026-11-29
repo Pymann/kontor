@@ -127,4 +127,48 @@ out, license over, other machine, other product, other key, swapped payload;
 cache, clock, no key, server down; records: create, key lookup, revoke) and
 `tests/license.sh` (the example `examples/license-demo` against a running
 kontor: administration, the check endpoint, valid key, forged lease, kontor
-down, clock set back, machine limit, extend, revoke, annual license).
+down, clock set back, machine limit, extend, revoke, annual license; downloads:
+anonymous, valid key, revoked key, unknown key, admin, free file, other
+product, exodus package).
+
+## 6. The Pymann tools (cosmos, ufo, kontor)
+
+- **LIC-40** cosmos, ufo and kontor are sold together (LICENSE §3a) and take
+  their vendor data from `lib/license/pymann.aiml`:
+  `kontor.license.pymann_vendor(product, version)` with the server
+  `pymann_server()` and the key `pymann_public_key()`.  cosmos checks in its
+  daemon's `main`, ufo before its command line runs, kontor after setup.
+- **LIC-41** While `pymann_public_key()` is empty the vendor has `enforce` 0:
+  `check` answers `valid` with the reason `unchecked`, and `require` lets the
+  tool run.  Filling in the server and the key switches the check on for every
+  build made from then on.  There is no switch to turn it off at run time.
+- **LIC-42** A kontor whose own signing key is the compiled-in key is the
+  license server itself and does not ask itself.
+- **LIC-43** cosmos and ufo import `@kontor/...`: their venv needs kontor
+  installed before they are built (`aiml venv <venv> install kontor --git
+  https://github.com/Pymann/kontor`).  Once the check is on, CI needs a key in
+  `KONTOR_LICENSE_KEY`.
+
+## 7. Downloads bound to a license
+
+- **LIC-30** `<data>/kontor.yaml` names what a license protects:
+
+  ```yaml
+  licensing:
+    products:
+      cosmos: ["generic/releases/cosmos/**", "exodus/cosmos/*"]
+  ```
+
+  An item is `generic/<path>` for generic files and `exodus/<name>/<version>`
+  for exodus packages; the patterns are globs.  An item no pattern matches is
+  not protected.
+- **LIC-31** A license key is also a download credential:
+  `Authorization: Bearer kl_…` (or `KONTOR_TOKEN=kl_…` for the tools).  It
+  authenticates as the license, with the anonymous role (`reader` when
+  anonymous access is off), and gets a protected item only while its license is
+  active, not past its end and covers the item's product.  Otherwise `403` with
+  `license_revoked`, `license_expired` or `wrong_product`.
+- **LIC-32** Users and tokens with the right `write` (publishers, admins) get
+  protected items without a license.  Anyone else gets `401` (anonymous) or
+  `403` (a user or token) with the code `license_required`.  Listings and
+  manifests stay open; OCI `/v2` blobs are not gated yet.

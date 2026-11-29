@@ -15,6 +15,7 @@
 # keep working and have /api/v1/ aliases.  See README.md for the full API.
 
 - import: "lib/api.aiml"
+- import: "lib/license/pymann.aiml"
 
 - decl: [g_api, ptr<kontor.api.RepositoryApi>]
 # The HTTP server runs one thread per connection; kontor's state (graph
@@ -828,6 +829,17 @@
             - call: [log.error, "kontor.yaml: ${problem}"]
             - return: [2]
       - call: [g_api.setup_ui, { call: [ui_candidates] }]
+      # doc/spec/licensing.md §6: kontor needs a license like cosmos and ufo --
+      # except the license server itself (its own key signs the leases).
+      - decl: [guard, ptr<kontor.license.Guard>, { new: kontor.license.Guard }]
+      - set: [guard.vendor, { call: [kontor.license.pymann_vendor, "kontor", "0.1.0"] }]
+      - if:
+          condition: { eq: [guard.vendor.enforce, 1] }
+          then:
+            - if:
+                condition: { neq: [{ call: [g_api.licensing.public_key] }, guard.vendor.public_key] }
+                then:
+                  - call: [guard.require]
       - decl: [secret, string, { call: [bootstrap_secret] }]
       - if:
           condition: { gt: [secret.len, 0] }

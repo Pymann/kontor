@@ -48,6 +48,13 @@ demo() {
 }
 reason() { grep -o '\[[a-z_]*\]' "$WORK/demo.err" | tail -1; }
 
+# LIC-30: what only licenses may download.
+mkdir -p "$WORK/data"
+cat > "$WORK/data/kontor.yaml" <<'YAML'
+licensing:
+  products:
+    license-demo: ["generic/releases/license-demo/**", "exodus/license-demo/*"]
+YAML
 start_kontor
 
 echo "LIC-10: public key and administration"
@@ -143,6 +150,33 @@ check "annual: leases of 7 days" "$(json "$WORK/annual.json" "j['license']['leas
 export KONTOR_LICENSE_KEY="$(json "$WORK/annual.json" "j['key']")"
 check "annual: exit 0" "$(demo)" "0"
 check "annual: customer shown" "$(grep -c 'licensed to Zweite AG (annual' "$WORK/demo.out")" "1"
+
+echo "LIC-90: downloads only with a license"
+ANNUAL_KEY="$KONTOR_LICENSE_KEY"
+code() { curl -s -o "$WORK/dl" -w '%{http_code}' "$@"; }
+printf 'release bytes' > "$WORK/rel.bin"
+check "publish (admin)" "$(status -X PUT --data-binary @"$WORK/rel.bin" "$BASE/generic/releases/license-demo/1.0.0/demo.tar")" "201"
+check "publish free file" "$(status -X PUT --data-binary @"$WORK/rel.bin" "$BASE/generic/free/readme.txt")" "201"
+check "anonymous: 401" "$(code "$BASE/generic/releases/license-demo/1.0.0/demo.tar")" "401"
+check "anonymous: license_required" "$(json "$WORK/dl" "j['code']")" "license_required"
+check "annual key: 200" "$(code -H "Authorization: Bearer $ANNUAL_KEY" "$BASE/generic/releases/license-demo/1.0.0/demo.tar")" "200"
+check "annual key: the bytes" "$(cat "$WORK/dl")" "release bytes"
+check "revoked key: 403" "$(code -H "Authorization: Bearer $KEY" "$BASE/generic/releases/license-demo/1.0.0/demo.tar")" "403"
+check "revoked key: code" "$(json "$WORK/dl" "j['code']")" "license_revoked"
+check "unknown key: 401" "$(code -H "Authorization: Bearer kl_$(printf '0%.0s' $(seq 64))" "$BASE/generic/releases/license-demo/1.0.0/demo.tar")" "401"
+check "admin: 200" "$(status "$BASE/generic/releases/license-demo/1.0.0/demo.tar")" "200"
+check "free file, anonymous: 200" "$(code "$BASE/generic/free/readme.txt")" "200"
+check "free file, license key: 200" "$(code -H "Authorization: Bearer $ANNUAL_KEY" "$BASE/generic/free/readme.txt")" "200"
+check "key reads the catalog" "$(code -H "Authorization: Bearer $ANNUAL_KEY" "$BASE/api/v1/graph")" "200"
+printf '{"name":"license-demo","version":"1.0.0"}' > "$WORK/manifest.json"
+check "exodus manifest (admin)" "$(status -X PUT --data-binary @"$WORK/manifest.json" "$BASE/exodus/license-demo/1.0.0/exodus.json")" "201"
+check "exodus package (admin)" "$(status -X PUT --data-binary @"$WORK/rel.bin" "$BASE/exodus/license-demo/1.0.0/package")" "201"
+check "package, anonymous: 401" "$(code "$BASE/exodus/license-demo/1.0.0/package")" "401"
+check "package, annual key: 200" "$(code -H "Authorization: Bearer $ANNUAL_KEY" "$BASE/exodus/license-demo/1.0.0/package")" "200"
+check "manifest, anonymous: 200" "$(code "$BASE/exodus/license-demo/1.0.0/exodus.json")" "200"
+OUT="$WORK/other.json" status -X POST -d '{"customer":"Dritte KG","plan":"trial","products":["cosmos"]}' "$BASE/api/v1/licenses" > /dev/null
+check "key for another product: 403" "$(code -H "Authorization: Bearer $(json "$WORK/other.json" "j['key']")" "$BASE/exodus/license-demo/1.0.0/package")" "403"
+check "another product: code" "$(json "$WORK/dl" "j['code']")" "wrong_product"
 
 echo "license: $PASSES passed, $FAILS failed"
 [ "$FAILS" -eq 0 ] || { tail -20 "$WORK/server.log"; cat "$WORK/demo.err"; }

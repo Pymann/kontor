@@ -197,6 +197,12 @@ The tool asks kontor with the customer's key (`$KONTOR_LICENSE_KEY`) at most
 once a day and keeps the lease; when kontor cannot be reached the lease
 carries it on for its grace period (1 day for a trial, 7 for a year).  A
 revoked or expired license stops at the next start that reaches kontor.
+
+Downloads can be bound to a license too: `licensing.products` in
+`<data>/kontor.yaml` maps a product to globs over `generic/<path>` and
+`exodus/<name>/<version>`, and such a file is served only to a license key
+(`Bearer kl_…`) of an active license for that product, or to a caller with the
+right `write`.
 [`examples/license-demo`](examples/license-demo) is a complete tool.
 
 ### Registry

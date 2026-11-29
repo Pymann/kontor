@@ -115,6 +115,7 @@
             - set: [<.transfers, board_new]
             - decl: [lic_new, ptr<kontor.licensing.Licensing>, { new: kontor.licensing.Licensing }]
             - set: [lic_new.data_dir, data_dir]
+            - call: [lic_new.load_config]
             - set: [<.licensing, lic_new]
             - call: [<.reload_graph]
             - if:
@@ -142,7 +143,7 @@
           args: [[xch, ref<kontor.http.Exchange>], [action, string], [oci, i32]]
           return: kontor.auth.Principal
           body:
-            - decl: [who, kontor.auth.Principal, { call: [<.acl.authenticate, { call: [xch.header, "authorization"] }] }]
+            - decl: [who, kontor.auth.Principal, { call: [<.licensing.authenticate, <.acl, { call: [xch.header, "authorization"] }] }]
             - if:
                 condition: { and: [{ eq: [who.valid, 1] }, { eq: [{ call: [<.acl.allows, who.roles, action] }, 1] }] }
                 then:
@@ -287,7 +288,7 @@
             - decl: [who, kontor.auth.Principal, { call: [<.authorize, xch, "read"] }]
             - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - decl: [rel, string, { call: [<.generic_path, xch] }]
-            - if: { condition: { eq: [rel.len, 0] }, then: [{ return: [] }] }
+            - if: { condition: { or: [{ eq: [rel.len, 0] }, { eq: [{ call: [<.licensing.gate, xch, <.acl, who, "generic/${rel}"] }, 0] }] }, then: [{ return: [] }] }
             - decl: [digest, string, { call: [kontor.store.read_text, "${<.data_dir}/generic/${rel}/blob.sha256"] }]
             - if:
                 condition: { eq: [digest.len, 0] }
@@ -612,7 +613,7 @@
             - decl: [who, kontor.auth.Principal, { call: [<.authorize, xch, "read"] }]
             - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - decl: [dir, string, { call: [<.project_dir, xch] }]
-            - if: { condition: { eq: [dir.len, 0] }, then: [{ return: [] }] }
+            - if: { condition: { or: [{ eq: [dir.len, 0] }, { eq: [{ call: [<.licensing.gate, xch, <.acl, who, { call: [dir.substr, { +: [<.data_dir.len, 1] }] }] }, 0] }] }, then: [{ return: [] }] }
             - if:
                 condition: { call: [io.exists, "${dir}/tombstone.json"] }
                 then:

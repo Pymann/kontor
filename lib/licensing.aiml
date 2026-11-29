@@ -81,7 +81,123 @@
     members:
       - [data_dir, string, "./data", { access: public }]
       - [day_ms, i64, 86400000, { access: public }]
+      # product → comma-separated patterns of what only its licenses may
+      # download (kontor.yaml licensing.products, LIC-30)
+      - [products, map<string:string>, null, { access: public }]
     methods:
+      # kontor.yaml:
+      #   licensing:
+      #     products:
+      #       cosmos: ["exodus/cosmos/*", "generic/releases/cosmos/**"]
+      - def:
+          name: load_config
+          body:
+            - decl: [cfg, string, "${<.data_dir}/kontor.yaml"]
+            - if: { condition: { not: [{ call: [io.exists, cfg] }] }, then: [{ return: [] }] }
+            - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse_file, cfg] }]
+            - decl: [root, ptr<yaml_node>, { call: [yaml.root, doc] }]
+            - decl: [prod_node, ref<yaml_node>, { call: [yaml.get, { call: [yaml.get, root, "licensing"] }, "products"] }]
+            - decl: [count, i32, { call: [yaml.size, prod_node] }]
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, count] }
+                body:
+                  - call: [<.products.put, { call: [yaml.key, prod_node, idx] }, { call: [kontor.auth.seq_csv, { call: [yaml.value, prod_node, idx] }] }]
+                  - set: [idx, { +: [idx, 1] }]
+            - call: [yaml.free, doc]
+
+      # The product whose licenses alone may download `item`
+      # ("generic/<path>" or "exodus/<name>/<version>"); "" = not protected.
+      - def:
+          name: product_of
+          args: [[item, string]]
+          return: string
+          body:
+            - decl: [names, list<string>, { call: [<.products.keys] }]
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, names.len] }
+                body:
+                  - decl: [product, string, { call: [names.get, idx] }]
+                  - decl: [patterns, list<string>, { call: [kontor.auth.csv_list, { call: [<.products.get, product] }] }]
+                  - decl: [pidx, i32, 0]
+                  - while:
+                      condition: { lt: [pidx, patterns.len] }
+                      body:
+                        - if: { condition: { call: [io.glob_match, { call: [patterns.get, pidx] }, item] }, then: [{ return: [product] }] }
+                        - set: [pidx, { +: [pidx, 1] }]
+                  - set: [idx, { +: [idx, 1] }]
+            - return: [""]
+
+      # Why `rec` gives no lease / download for `product` ("" = it does).
+      - def:
+          name: refusal_of
+          args: [[rec, kontor.licensing.LicenseRecord], [product, string]]
+          return: string
+          body:
+            - if: { condition: { eq: [rec.lic_id.len, 0] }, then: [{ return: ["license_missing"] }] }
+            - if: { condition: { eq: [rec.status, "revoked"] }, then: [{ return: ["license_revoked"] }] }
+            - if: { condition: { le: [rec.until_ms, { call: [time.now] }] }, then: [{ return: ["license_expired"] }] }
+            - decl: [covered, list<string>, { call: [kontor.auth.csv_list, rec.products] }]
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, covered.len] }
+                body:
+                  - if: { condition: { eq: [{ call: [covered.get, idx] }, product] }, then: [{ return: [""] }] }
+                  - set: [idx, { +: [idx, 1] }]
+            - return: ["wrong_product"]
+
+      # acl.authenticate, plus license keys (LIC-31): a known key is a
+      # principal of kind "license" (name = license id) with the anonymous role
+      # (reader when anonymous access is off).
+      - def:
+          name: authenticate
+          args: [[acl, ref<kontor.auth.AccessControl>], [header, string]]
+          return: kontor.auth.Principal
+          body:
+            - if:
+                condition: { call: [header.starts_with, "Bearer kl_"] }
+                then:
+                  - decl: [lic_id, string, { call: [<.id_of_key, { call: [header.substr, 7] }] }]
+                  - if:
+                      condition: { gt: [lic_id.len, 0] }
+                      then:
+                        - decl: [anon, kontor.auth.Principal, { call: [acl.authenticate, ""] }]
+                        - set: [anon.valid, 1]
+                        - set: [anon.name, lic_id]
+                        - set: [anon.kind, "license"]
+                        - if: { condition: { eq: [anon.roles.len, 0] }, then: [{ set: [anon.roles, "reader"] }] }
+                        - return: [anon]
+            - return: [{ call: [acl.authenticate, header] }]
+
+      # LIC-32: may `who` download `item`?  1 = yes; otherwise the answer
+      # (401/403 with a license code) has been sent.  Callers that may write
+      # (CI, staff) are not asked for a license.
+      - def:
+          name: gate
+          static_off: ["str_cmp"]
+          args: [[xch, ref<kontor.http.Exchange>], [acl, ref<kontor.auth.AccessControl>], [who, kontor.auth.Principal], [item, string]]
+          return: i32
+          body:
+            - decl: [product, string, { call: [<.product_of, item] }]
+            - if: { condition: { eq: [product.len, 0] }, then: [{ return: [1] }] }
+            - if:
+                condition: { eq: [who.kind, "license"] }
+                then:
+                  - decl: [why, string, { call: [<.refusal_of, { call: [<.load, who.name] }, product] }]
+                  - if: { condition: { eq: [why.len, 0] }, then: [{ return: [1] }] }
+                  - call: [<.refuse, xch, 403, why, "the license ${who.name} does not allow downloading ${product} (${why})"]
+                  - return: [0]
+            - if: { condition: { call: [acl.allows, who.roles, "write"] }, then: [{ return: [1] }] }
+            - decl: [status, i32, 403]
+            - if:
+                condition: { neq: [who.kind, "user"] }
+                then:
+                  - if: { condition: { neq: [who.kind, "token"] }, then: [{ set: [status, 401] }] }
+            - call: [<.refuse, xch, status, "license_required", "${product} is licensed: send a license key (KONTOR_TOKEN=kl_…)"]
+            - return: [0]
+
+
       - def:
           name: dir
           return: string
@@ -244,6 +360,7 @@
       # Answers into `xch`; returns the status it sent.
       - def:
           name: check
+          static_off: ["str_cmp"]
           args: [[xch, ref<kontor.http.Exchange>]]
           return: i32
           body:
@@ -278,26 +395,19 @@
             - decl: [lease_days, i64, rec.lease_days]
             - decl: [max_machines, i32, rec.max_machines]
             - decl: [now_ms, i64, { call: [time.now] }]
+            - decl: [why, string, { call: [<.refusal_of, rec, product] }]
             - if:
-                condition: { eq: [status, "revoked"] }
+                condition: { eq: [why, "license_revoked"] }
                 then:
-                  - return: [{ call: [<.refuse, xch, 403, "license_revoked", "the license ${lic_id} was revoked"] }]
+                  - return: [{ call: [<.refuse, xch, 403, why, "the license ${lic_id} was revoked"] }]
             - if:
-                condition: { le: [until_ms, now_ms] }
+                condition: { eq: [why, "license_expired"] }
                 then:
-                  - return: [{ call: [<.refuse, xch, 403, "license_expired", "the license ${lic_id} ended on ${{ call: [time.format_utc, until_ms] }} UTC"] }]
-            - decl: [covered, list<string>, { call: [kontor.auth.csv_list, products] }]
-            - decl: [has_product, i32, 0]
-            - decl: [idx, i32, 0]
-            - while:
-                condition: { lt: [idx, covered.len] }
-                body:
-                  - if: { condition: { eq: [{ call: [covered.get, idx] }, product] }, then: [{ set: [has_product, 1] }] }
-                  - set: [idx, { +: [idx, 1] }]
+                  - return: [{ call: [<.refuse, xch, 403, why, "the license ${lic_id} ended on ${{ call: [time.format_utc, until_ms] }} UTC"] }]
             - if:
-                condition: { eq: [has_product, 0] }
+                condition: { gt: [why.len, 0] }
                 then:
-                  - return: [{ call: [<.refuse, xch, 403, "wrong_product", "the license ${lic_id} does not cover ${product}"] }]
+                  - return: [{ call: [<.refuse, xch, 403, why, "the license ${lic_id} does not cover ${product}"] }]
             - decl: [machine_dir, string, "${{ call: [<.dir] }}/machines/${lic_id}"]
             - decl: [known, i32, { call: [io.exists, "${machine_dir}/${machine}"] }]
             - if:
