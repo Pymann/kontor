@@ -980,6 +980,8 @@
       - call: [srv.route, "GET", "/exodus/:name/:version/package", on_package_get]
       - call: [srv.route, "PUT", "/generic/*", on_generic_put]
       - call: [srv.route, "GET", "/generic/*", on_generic_get]
+      # F-G1: HEAD asks "do you have it?" -- size and X-Checksum-Sha256, no body.
+      - call: [srv.route, "HEAD", "/generic/*", on_generic_get]
       - call: [srv.route, "DELETE", "/generic/*", on_generic_delete]
       - call: [srv.route, "PUT", "/api/v1/exodus/:name/:version/exodus.json", on_manifest_put]
       - call: [srv.route, "GET", "/api/v1/exodus/:name/:version/exodus.json", on_manifest_get]
@@ -987,6 +989,8 @@
       - call: [srv.route, "GET", "/api/v1/exodus/:name/:version/package", on_package_get]
       - call: [srv.route, "PUT", "/api/v1/generic/*", on_generic_put]
       - call: [srv.route, "GET", "/api/v1/generic/*", on_generic_get]
+      # F-G1: HEAD asks "do you have it?" -- size and X-Checksum-Sha256, no body.
+      - call: [srv.route, "HEAD", "/api/v1/generic/*", on_generic_get]
       - call: [srv.route, "DELETE", "/api/v1/generic/*", on_generic_delete]
       - call: [srv.route, "GET", "/api/v1/whoami", on_whoami]
       - call: [srv.route, "GET", "/api/transfers", on_transfers]

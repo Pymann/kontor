@@ -78,6 +78,14 @@ check "anonymous download (reader)" "$(OUT=/dev/null anon "$BASE/generic/mirror/
 check "/api/v1/generic alias" "$(OUT="$WORK/alias.bin" anon "$BASE/api/v1/generic/mirror/blob.bin")" "200"
 cmp -s "$WORK/blob.bin" "$WORK/alias.bin" && pass "alias bytes identical" || fail "alias bytes differ"
 check "missing artifact" "$(status "$BASE/generic/nope/x.bin")" "404"
+# F-G1: HEAD answers "do you have these bytes?" without sending them.
+HEADERS=$(curl -s -I "$BASE/generic/tools/blob/1.0/blob.bin" | tr -d '\r')
+check "HEAD generic: 200" "$(echo "$HEADERS" | head -1 | cut -d' ' -f2)" "200"
+check "HEAD generic: sha256" "$(echo "$HEADERS" | sed -n 's/^[Xx]-[Cc]hecksum-[Ss]ha256: //p')" "$SHA"
+check "HEAD generic: size" "$(echo "$HEADERS" | sed -n 's/^[Cc]ontent-[Ll]ength: //p')" "$(stat -c%s "$WORK/blob.bin")"
+check "HEAD generic: no body" "$(curl -s -X HEAD --max-time 5 "$BASE/generic/tools/blob/1.0/blob.bin" 2>/dev/null | wc -c | tr -d ' ')" "0"
+check "HEAD generic, missing: 404" "$(curl -s -o /dev/null -w '%{http_code}' -I "$BASE/generic/nope/x.bin")" "404"
+check "HEAD /api/v1/generic alias" "$(curl -s -o /dev/null -w '%{http_code}' -I "$BASE/api/v1/generic/mirror/blob.bin")" "200"
 check "path traversal rejected" "$(status --path-as-is "$BASE/generic/a/../../etc/passwd")" "400"
 
 echo "generic delete"

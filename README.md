@@ -122,7 +122,7 @@ exists under `/api/v1/…`; `/generic/…` and `/exodus/…` have `/api/v1/` ali
 
 | Method | Path | Right | |
 |---|---|---|---|
-| PUT/GET | `/generic/<path>` | write/read | Upload / download any file. Optional `X-Checksum-Sha256` header is verified on upload. Downloads support `Range`. Emits `artifact.published`. |
+| PUT/GET/HEAD | `/generic/<path>` | write/read | Upload / download any file. Optional `X-Checksum-Sha256` header is verified on upload. Downloads support `Range`. `HEAD` answers with `Content-Length` and `X-Checksum-Sha256` and no body, so a client can ask before it uploads the same bytes again. Emits `artifact.published`. |
 | PUT/GET | `/exodus/<name>/<version>/exodus.json` | write/read | Project manifest. Name and version must match the URL. Emits `manifest.published`. Once the version's package is there, `409`. |
 | PUT/GET | `/exodus/<name>/<version>/package` | write/read | Build output (any bytes). Upload answers with the rebuild plan and emits `package.published`. A published version is not overwritten: a second upload is `409`. |
 | DELETE | `/generic/<path>` | delete | Deletes a file; its blob is freed at once when nothing else refers to it. Protected files are kept (`409`). Emits `artifact.deleted`. Old files go automatically with a `repo: generic` retention rule (`max_age_days`). |
