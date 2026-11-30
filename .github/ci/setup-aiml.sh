@@ -24,6 +24,13 @@
 set -euo pipefail
 
 VENV="${1:?venv dir}"
+# AIML_RELEASE unset or empty: the pin in .github/ci/aiml-release beside this
+# script (a v* tag, or a full aiml commit sha).  AIML_RELEASE=latest restores
+# "newest release"; AIML_CI_BRANCH, when set, still wins over the pin.
+if [ -z "${AIML_RELEASE:-}" ] && [ -z "${AIML_CI_BRANCH:-}" ] && [ -f "$(dirname "$0")/aiml-release" ]; then
+    AIML_RELEASE="$(tr -d '[:space:]' < "$(dirname "$0")/aiml-release")"
+fi
+[ "${AIML_RELEASE:-}" = "latest" ] && AIML_RELEASE=""
 REPO="${AIML_REPO:-Pymann/aiml}"
 DL="$(mktemp -d)"
 PKG=""

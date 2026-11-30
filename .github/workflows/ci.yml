@@ -85,9 +85,10 @@ jobs:
           DEMO_BIN="$GITHUB_WORKSPACE/examples/license-demo/license-demo" \
             KONTOR_BIN="$GITHUB_WORKSPACE/kontor" bash tests/license.sh
 
-  # doc/spec/web_ui.md FW-104: the web UI.  It needs aiml newer than the
-  # last release (http.fetch, the wasm32 runtime, base64 in wasm32), so it
-  # takes the newest green aiml CI run of AIML_UI_BRANCH.
+  # doc/spec/web_ui.md FW-104: the web UI.  It needs http.fetch, the wasm32
+  # runtime and base64 in wasm32; the pinned release (.github/ci/aiml-release)
+  # has all three.  Repository variable AIML_UI_BRANCH instead takes the newest
+  # green aiml CI run of that branch.
   web-ui:
     name: Web UI (wasm32) and its tests
     runs-on: ubuntu-24.04
@@ -95,8 +96,7 @@ jobs:
     env:
       AIML_CACHE: ${{ github.workspace }}/__aiml_cache
       AIML_MEM_V3: "1"
-      # aiml PR #6 (base64 in the wasm32 runtime) is merged: master.
-      AIML_UI_BRANCH: ${{ vars.AIML_UI_BRANCH || 'master' }}
+      AIML_UI_BRANCH: ${{ vars.AIML_UI_BRANCH }}
     steps:
       - uses: actions/checkout@v4
 
