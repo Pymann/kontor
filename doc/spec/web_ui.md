@@ -195,6 +195,12 @@ Retention is **opt-in**: without a policy nothing is ever deleted.
   blobs (mark and sweep over every manifest, package, generic file and OCI
   manifest; a blob younger than 24 hours is kept, so an upload in progress
   is not hit), then expired session tokens (FW-26).
+> **Not met (2026-11-30):** the sweep removes nothing — 114 blobs before a run
+> and 114 after, 31 of them unreferenced (3.35 GB). And `bytes_freed` (FW-44,
+> FW-49) reports the sum of the deleted objects' sizes, not freed space: a run
+> claimed 2.13 GB while `df` did not move. Measurements and reproduction:
+> `doc/findings/2026-11-30-retention-sweep.md`.
+
 - **FW-47** Every deleted **exodus** version leaves a **tombstone**
   (`exodus/<name>/<version>/tombstone.json`
   `{"deleted_ms","by","reason"}`, manifest and package removed): `GET` answers
