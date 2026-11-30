@@ -14,6 +14,16 @@
       - decl: [shard, string, { call: [digest.substr, 0, 2] }]
       - return: ["${data_dir}/cas/${shard}/${digest}"]
 
+# A reused blob counts as written now: the CAS sweep's 24-hour grace is
+# measured from the mtime (FW-46), so an upload that lands on an old,
+# unreferenced blob is not swept before its pointer is written.
+- def:
+    name: touch_blob
+    args: [[blob, string]]
+    body:
+      - decl: [now_s, i64, { /: [{ call: [time.now] }, 1000] }]
+      - call: [fsmeta.set_mtime, blob, now_s, 0]
+
 # Stores the payload under its sha256 and returns the digest. Existing blobs
 # are not rewritten, so identical uploads cost no extra disk space.
 - def:
@@ -26,6 +36,7 @@
       - if:
           condition: { call: [io.exists, final_path] }
           then:
+            - call: [kontor.store.touch_blob, final_path]
             - return: [digest]
       - decl: [shard, string, { call: [digest.substr, 0, 2] }]
       - call: [io.mkdir_all, "${data_dir}/cas/${shard}"]
@@ -143,6 +154,7 @@
           condition: { call: [io.exists, final_path] }
           then:
             - call: [io.remove, src]
+            - call: [kontor.store.touch_blob, final_path]
             - return: [digest]
       - decl: [shard, string, { call: [digest.substr, 0, 2] }]
       - call: [io.mkdir_all, "${data_dir}/cas/${shard}"]

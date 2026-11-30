@@ -200,7 +200,10 @@ for _ in $(seq 50); do
     sleep 0.2
 done
 check "run logged" "$(json "$WORK/body" "[(r['trigger'], r['by'], r['deleted'], r['errors']) for r in j['runs'] if r['run']=='$RUN']")" "[('manual', 'ops', 2, [])]"
-check "bytes freed" "$(json "$WORK/body" "[r['bytes_freed'] > 0 for r in j['runs'] if r['run']=='$RUN']")" "[True]"
+check "bytes selected" "$(json "$WORK/body" "[r['bytes_selected'] > 0 for r in j['runs'] if r['run']=='$RUN']")" "[True]"
+# The deleted objects' blobs are younger than the 24-hour grace: nothing is
+# swept yet, and bytes_freed says so instead of repeating bytes_selected.
+check "bytes freed is measured (0)" "$(json "$WORK/body" "[r['bytes_freed'] for r in j['runs'] if r['run']=='$RUN']")" "[0]"
 check "tombstone" "$(json "$DATA/exodus/lib-a/1.2.0/tombstone.json" "(j['by'], j['reason'])")" "('ops', 'retention')"
 check "deleted package -> 410" "$(anon "$BASE/exodus/lib-a/1.2.0/package")" "410"
 check "410 code" "$(json "$WORK/body" "j['code']")" "gone"
@@ -248,6 +251,40 @@ for _ in $(seq 50); do
 done
 check "expired session file swept" "$(grep -l '"owner":"ops"' "$DATA"/auth/tokens/* 2>/dev/null | wc -l | tr -d ' ')" "0"
 check "live session kept" "$(bearer "$RITA" "$BASE/api/v1/whoami")" "200"
+
+echo "CAS sweep (FW-46, FW-49)"
+blob_of() { find "$DATA/cas" -type f -print0 | xargs -0 grep -l "$1" 2>/dev/null | head -1; }
+blob_count() { find "$DATA/cas" -type f | wc -l | tr -d ' '; }
+ORPHAN=$(blob_of 'build of lib-a 1.2.0')   # replaced by "rebuilt": no pointer left
+check "orphan present" "$(test -n "$ORPHAN" && test -f "$ORPHAN" && echo yes || echo no)" "yes"
+ORPHAN_BYTES=$(stat -c %s "$ORPHAN")
+# A fresh orphan of its own, with its own cas/<aa>/ directory.
+YOUNG="$DATA/cas/zz/$(printf 'z%.0s' $(seq 64))"
+mkdir -p "$(dirname "$YOUNG")"; printf 'young' > "$YOUNG"
+# Age every blob past the grace, then re-upload one that a pointer no longer
+# names: an upload that reuses an old blob counts as written now.
+find "$DATA/cas" -type f ! -path "$YOUNG" -exec touch -d '3 days ago' {} +
+REUSED=$(blob_of 'build of lib-a 1.3.0')
+check "reused blob still there" "$(test -n "$REUSED" && echo yes || echo no)" "yes"
+check "upload reusing an old blob" "$(bearer "$ADMIN_TOKEN" -X PUT --data-binary 'build of lib-a 1.3.0' "$BASE/generic/again/p.bin")" "201"
+check "reused blob is young again" "$(( $(date +%s) - $(stat -c %Y "$REUSED") < 600 ))" "1"
+BEFORE=$(blob_count)
+check "sweep run" "$(status -X POST "$BASE/api/v1/retention/run")" "202"
+RUN2=$(json "$WORK/body" "j['run']")
+for _ in $(seq 50); do
+    status "$BASE/api/v1/retention/runs" > /dev/null
+    [ "$(json "$WORK/body" "[r for r in j['runs'] if r['run']=='$RUN2' and r.get('finished_ms')] != []")" = "True" ] && break
+    sleep 0.2
+done
+check "old orphan swept" "$(test -e "$ORPHAN" && echo kept || echo gone)" "gone"
+check "its empty prefix dir gone" "$(test -d "$(dirname "$ORPHAN")" && ls -A "$(dirname "$ORPHAN")" | wc -l | tr -d ' ' || echo gone)" "gone"
+check "no empty prefix dirs" "$(find "$DATA/cas" -mindepth 1 -type d -empty | wc -l | tr -d ' ')" "0"
+check "young orphan kept" "$(test -e "$YOUNG" && echo kept || echo gone)" "kept"
+check "reused blob kept" "$(test -e "$REUSED" && echo kept || echo gone)" "kept"
+check "fewer blobs" "$(( $(blob_count) < BEFORE ))" "1"
+check "bytes_freed is what went" "$(json "$WORK/body" "[r['bytes_freed'] >= $ORPHAN_BYTES for r in j['runs'] if r['run']=='$RUN2']")" "[True]"
+check "referenced blobs still read" "$(curl -s "$BASE/exodus/lib-a/1.2.0/package")" "rebuilt"
+check "reused upload reads" "$(curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$BASE/generic/again/p.bin")" "build of lib-a 1.3.0"
 
 echo "settings (FW-60…FW-62)"
 check "settings" "$(status "$BASE/api/v1/settings")" "200"

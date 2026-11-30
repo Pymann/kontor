@@ -5,11 +5,9 @@
 #   config/retention.yaml           the stored policy (FW-40)
 #   config/protected.txt            "repo\tname\tversion" per line (FW-42.3)
 #   retention/runs/<id>.json        one per run, the newest 50 are kept (FW-49)
-#   retention/sweep.txt             "digest\tfirst_seen_ms": unreferenced blobs
-#                                   and when a sweep first saw them (FW-46)
 #
-# aiml has no file-mtime call, so a blob's 24-hour grace is counted from the
-# first sweep that found it unreferenced.
+# A blob's 24-hour grace (FW-46) is counted from its file mtime
+# (fsmeta.stat), which the store refreshes when an upload reuses the blob.
 #
 # OCI tags are not yet planned or deleted (FW-34 OCI metadata is a later
 # step); their blobs are always marked as referenced.
@@ -300,9 +298,7 @@
             - if: { condition: { eq: [{ call: [refs.contains, digest] }, 1] }, then: [{ return: [0] }] }
             - decl: [bpath, string, { call: [kontor.store.blob_path, <.data_dir, digest] }]
             - if: { condition: { not: [{ call: [io.exists, bpath] }] }, then: [{ return: [0] }] }
-            - decl: [freed, i64, { call: [io.file_size, bpath] }]
-            - call: [io.remove, bpath]
-            - return: [freed]
+            - return: [{ call: [<.remove_blob, bpath] }]
 
       - def:
           name: tombstoned
@@ -380,32 +376,22 @@
                   - set: [idx, { +: [idx, 1] }]
             - return: [refs]
 
-      # Deletes unreferenced blobs a sweep saw unreferenced more than the
-      # grace period ago; returns the bytes freed.
+      # Deletes every unreferenced blob older than the grace period and
+      # returns the bytes it removed — measured, not planned (FW-46, FW-49).
+      # A blob's age is its file mtime: the write of a new blob sets it, and
+      # put_blob / put_blob_file refresh it when an upload lands on an
+      # existing blob, so an upload whose pointer is not written yet is
+      # never older than the grace period.  A prefix directory the sweep
+      # leaves empty goes too.
       - def:
           name: sweep
           args: [[now_ms, i64]]
           return: i64
           body:
             - decl: [refs, map<string:i32>, { call: [<.referenced] }]
-            - decl: [seen, map<string:string>]
-            - decl: [raw, string, { call: [kontor.store.read_text, "${<.data_dir}/retention/sweep.txt"] }]
-            - decl: [lines, list<string>, { call: [raw.split, "\n"] }]
-            - decl: [idx, i32, 0]
-            - while:
-                condition: { lt: [idx, lines.len] }
-                body:
-                  - decl: [line, string, { call: [lines.get, idx] }]
-                  - decl: [tab, i32, { call: [line.index_of, "\t"] }]
-                  - if:
-                      condition: { gt: [tab, 0] }
-                      then:
-                        - call: [seen.put, { call: [line.substr, 0, tab] }, { call: [line.substr, { +: [tab, 1] }] }]
-                  - set: [idx, { +: [idx, 1] }]
             - decl: [blobs, list<string>, { call: [io.glob, "${<.data_dir}/cas/*/*"] }]
             - decl: [freed, i64, 0]
-            - decl: [still, string, ""]
-            - set: [idx, 0]
+            - decl: [idx, i32, 0]
             - while:
                 condition: { lt: [idx, blobs.len] }
                 body:
@@ -413,25 +399,36 @@
                   - decl: [blob_file, path, bpath]
                   - decl: [digest, string, { call: [blob_file.name] }]
                   - if:
-                      condition: { eq: [{ call: [refs.contains, digest] }, 0] }
+                      condition: { and: [{ eq: [digest.len, 64] }, { eq: [{ call: [refs.contains, digest] }, 0] }] }
                       then:
-                        - decl: [first, i64, now_ms]
+                        - decl: [mtime_s, i64, { call: [fsmeta.stat, bpath, 5] }]
                         - if:
-                            condition: { eq: [{ call: [seen.contains, digest] }, 1] }
+                            condition: { and: [{ gt: [mtime_s, 0] }, { gt: [{ -: [now_ms, { "*": [mtime_s, 1000] }] }, <.grace_ms] }] }
                             then:
-                              - decl: [first_text, string, { call: [seen.get, digest] }]
-                              - decl: [first_seen, i64, first_text]
-                              - set: [first, first_seen]
-                        - if:
-                            condition: { gt: [{ -: [now_ms, first] }, <.grace_ms] }
-                            then:
-                              - set: [freed, { +: [freed, { call: [io.file_size, bpath] }] }]
-                              - call: [io.remove, bpath]
-                            else:
-                              - set: [still, "${still}${digest}\t${first}\n"]
+                              - set: [freed, { +: [freed, { call: [<.remove_blob, bpath] }] }]
                   - set: [idx, { +: [idx, 1] }]
-            - call: [kontor.store.write_text, <.data_dir, "${<.data_dir}/retention", "sweep.txt", still]
+            # The first-seen list of earlier versions is not needed any more.
+            - decl: [legacy, string, "${<.data_dir}/retention/sweep.txt"]
+            - if: { condition: { call: [io.exists, legacy] }, then: [{ call: [io.remove, legacy] }] }
             - return: [freed]
+
+      # Removes one blob file and its cas/<aa>/ directory when that is left
+      # empty; returns the bytes removed (0 when it could not be removed).
+      - def:
+          name: remove_blob
+          args: [[bpath, string]]
+          return: i64
+          body:
+            - if: { condition: { not: [{ call: [io.exists, bpath] }] }, then: [{ return: [0] }] }
+            - decl: [size, i64, { call: [io.file_size, bpath] }]
+            - call: [io.remove, bpath]
+            - if: { condition: { call: [io.exists, bpath] }, then: [{ return: [0] }] }
+            - decl: [blob_file, path, bpath]
+            - decl: [digest, string, { call: [blob_file.name] }]
+            - decl: [shard_dir, string, "${<.data_dir}/cas/${{ call: [digest.substr, 0, 2] }}"]
+            - decl: [left, list<path>, { call: [io.list_dir, shard_dir] }]
+            - if: { condition: { eq: [left.len, 0] }, then: [{ call: [io.remove_all, shard_dir] }] }
+            - return: [size]
 
       # Session tokens past their expiry (FW-26); returns how many went.
       - def:

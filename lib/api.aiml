@@ -1139,8 +1139,8 @@
             - decl: [swept, i64, { call: [<.house.sweep, started] }]
             - decl: [sessions, i32, { call: [<.house.sweep_sessions, started] }]
             - decl: [finished, i64, { call: [time.now] }]
-            - call: [<.house.log_run, run_id, "{\"run\":\"${run_id}\",\"started_ms\":${started},\"finished_ms\":${finished},\"trigger\":${{ call: [kontor.text.json_str, trigger] }},\"by\":${{ call: [kontor.text.json_str, actor] }},\"deleted\":${doomed.len},\"bytes_freed\":${bytes},\"blob_bytes_swept\":${swept},\"sessions_swept\":${sessions},\"errors\":[]}"]
-            - call: [log.info, "retention run ${run_id} (${trigger}, ${actor}): ${doomed.len} deleted, ${bytes} bytes, ${swept} blob bytes swept, ${sessions} sessions"]
+            - call: [<.house.log_run, run_id, "{\"run\":\"${run_id}\",\"started_ms\":${started},\"finished_ms\":${finished},\"trigger\":${{ call: [kontor.text.json_str, trigger] }},\"by\":${{ call: [kontor.text.json_str, actor] }},\"deleted\":${doomed.len},\"bytes_selected\":${bytes},\"bytes_freed\":${swept},\"sessions_swept\":${sessions},\"errors\":[]}"]
+            - call: [log.info, "retention run ${run_id} (${trigger}, ${actor}): ${doomed.len} deleted (${bytes} bytes selected), ${swept} bytes freed, ${sessions} sessions"]
             - return: [run_id]
 
       - def:

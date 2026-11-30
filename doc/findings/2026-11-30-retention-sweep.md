@@ -89,3 +89,30 @@ The policy form itself works as specified: first match decides (FW-41), so two
 protective rules with a large `max_age_days` in front of a broad rule express
 "keep releases, drop the rest". Of 16 selected objects every one was a
 40-hex commit key; `latest` and eight `v*` keys stayed, with reason `max_age`.
+
+## Resolution (2026-11-30)
+
+**Cause of FW-46.** kontor had no file-mtime call when the sweep was
+written, so it counted the 24-hour grace from the first sweep that saw a
+blob unreferenced (`retention/sweep.txt`). The first run therefore only
+recorded the orphans and removed nothing; only a second run more than 24
+hours later would have. On an instance with one run, nothing ever went —
+whatever the blob's real age.
+
+**Fix** (`lib/housekeeping.aiml`, `lib/store.aiml`):
+
+- The grace is the blob's mtime (`fsmeta.stat`). `put_blob` and
+  `put_blob_file` refresh it when an upload lands on an existing blob, so an
+  upload whose pointer is not written yet is never older than 24 hours.
+  `retention/sweep.txt` is no longer used and goes on the next run.
+- A `cas/<aa>/` directory a removed blob leaves empty goes too (the sweep and
+  the manual `DELETE /generic/…`).
+- Run log (FW-49): `bytes_freed` is what the sweep removed; the old number
+  stays available as `bytes_selected`. `blob_bytes_swept` is gone (it is
+  `bytes_freed` now).
+
+**Test** (`tests/webui.sh`, "CAS sweep"): ages the blobs past the grace,
+re-uploads one old orphan and runs retention. The old orphan and its prefix
+directory go, a fresh orphan and the re-used blob stay, `bytes_freed` covers
+what went. Against the previous code the same checks fail 7 times, in the
+way this finding describes.

@@ -194,12 +194,14 @@ Retention is **opt-in**: without a policy nothing is ever deleted.
 - **FW-46** A run deletes the selected objects, then sweeps unreferenced CAS
   blobs (mark and sweep over every manifest, package, generic file and OCI
   manifest; a blob younger than 24 hours is kept, so an upload in progress
-  is not hit), then expired session tokens (FW-26).
-> **Not met (2026-11-30):** the sweep removes nothing — 114 blobs before a run
-> and 114 after, 31 of them unreferenced (3.35 GB). And `bytes_freed` (FW-44,
-> FW-49) reports the sum of the deleted objects' sizes, not freed space: a run
-> claimed 2.13 GB while `df` did not move. Measurements and reproduction:
-> `doc/findings/2026-11-30-retention-sweep.md`.
+  is not hit), then expired session tokens (FW-26). A blob's age is its
+  file mtime; an upload that lands on an existing blob refreshes it. A
+  `cas/<aa>/` directory the sweep empties goes too.
+> **Fixed (2026-11-30):** the sweep counted the 24 hours from the first run
+> that saw a blob unreferenced, so a run never removed anything it had not
+> already seen a day before; now it is the blob's mtime. `bytes_freed` was
+> the sum of the deleted objects' sizes; it is now measured (FW-49).
+> Finding: `doc/findings/2026-11-30-retention-sweep.md`.
 
 - **FW-47** Every deleted **exodus** version leaves a **tombstone**
   (`exodus/<name>/<version>/tombstone.json`
@@ -217,7 +219,11 @@ Retention is **opt-in**: without a policy nothing is ever deleted.
 - **FW-48** Each deletion emits the webhook event `artifact.deleted`
   `{"repo","name","version","reason":"retention"|"manual"}`.
 - **FW-49** `GET /api/v1/retention/runs` (right `admin`): the last 50 runs,
-  `{"run","started_ms","finished_ms","trigger":"schedule"|"manual","by","deleted","bytes_freed","errors":[…]}`.
+  `{"run","started_ms","finished_ms","trigger":"schedule"|"manual","by","deleted","bytes_selected","bytes_freed","sessions_swept","errors":[…]}`.
+  `bytes_selected` is the sum of the deleted objects' sizes (the preview's
+  `bytes`); `bytes_freed` is what the sweep actually removed from `data/cas`.
+  They differ by design: a deleted pointer frees nothing while another one
+  shares its blob, and a blob younger than 24 hours waits for a later run.
 - **FW-50** Manual delete outside retention:
   `DELETE /exodus/<name>/<version>` (right `delete`) — the same tombstone,
   protection and event rules; `409` for a version FW-42 protects, with the
