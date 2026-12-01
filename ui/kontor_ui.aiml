@@ -25,6 +25,23 @@
       - if: { condition: { eq: [found, null] }, then: [{ return: [""] }] }
       - return: [found]
 
+# The keys of a mapping, ", "-separated ("" when none).
+- def:
+    name: ui_keys_csv
+    args: [[node, ptr<yaml_node>]]
+    return: string
+    body:
+      - decl: [out, string, ""]
+      - decl: [count, i32, { call: [yaml.size, node] }]
+      - decl: [idx, i32, 0]
+      - while:
+          condition: { lt: [idx, count] }
+          body:
+            - if: { condition: { gt: [out.len, 0] }, then: [{ set: [out, "${out}, "] }] }
+            - set: [out, "${out}${{ call: [yaml.key, node, idx] }}"]
+            - set: [idx, { +: [idx, 1] }]
+      - return: [out]
+
 # "1.5 MiB" — sizes in base 1024 (FW-35).
 - def:
     name: ui_bytes
@@ -167,6 +184,9 @@
       - [form_name, string, "", { access: public }]
       - [form_password, string, "", { access: public }]
       - [form_roles, string, "reader", { access: public }]
+      # repos and groups the roles field can name (doc/spec/permissions.md)
+      - [repo_names, string, "", { access: public }]
+      - [group_names, string, "", { access: public }]
       # login form
       - [login_name, string, "", { access: public }]
       - [login_password, string, "", { access: public }]
@@ -524,6 +544,22 @@
                             - set: [ridx, { +: [ridx, 1] }]
                       - call: [<.user_roles.push, roles]
                       - set: [idx, { +: [idx, 1] }]
+                - call: [yaml.free, doc]
+                - call: [<.load_access_names]
+
+          # Repo and group names for the hint beside the roles field, from
+          # GET /api/v1/settings (doc/spec/permissions.md).
+          - def:
+              name: load_access_names
+              body:
+                - decl: [text, string, { call: [<.api.call, "GET", "/api/v1/settings", ""] }]
+                - set: [<.repo_names, ""]
+                - set: [<.group_names, ""]
+                - if: { condition: { neq: [<.api.status, 200] }, then: [{ return: [] }] }
+                - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse, text] }]
+                - decl: [root, ptr<yaml_node>, { call: [yaml.root, doc] }]
+                - set: [<.repo_names, { call: [ui_keys_csv, { call: [yaml.get, root, "repos"] }] }]
+                - set: [<.group_names, { call: [ui_keys_csv, { call: [yaml.get, root, "roles"] }] }]
                 - call: [yaml.free, doc]
 
           # POST /api/v1/users with the form; roles are comma separated.
@@ -1265,7 +1301,7 @@
                 - set: [<.store.form_name, { call: [<.field, inner, { +: [top, 44.0] }, inner_w, "Name", "form_name", <.store.form_name, 0] }]
                 - set: [<.store.form_password, { call: [<.field, inner, { +: [top, 110.0] }, inner_w, "Password (empty keeps it)", "form_password", <.store.form_password, 1] }]
                 - set: [<.store.form_roles, { call: [<.field, inner, { +: [top, 176.0] }, inner_w, "Roles, comma separated", "form_roles", <.store.form_roles, 0] }]
-                - call: [<.text, inner, { +: [top, 236.0] }, "reader, publisher, admin", 0x5F6E80FF]
+                - call: [<.text, inner, { +: [top, 236.0] }, "e.g. reader, team-aiml, writer@aiml", 0x5F6E80FF]
                 - decl: [new_w, f32, { call: [<.button_w, "Clear"] }]
                 - if: { condition: { eq: [{ call: [<.button, inner, { +: [top, 266.0] }, { -: [inner_w, { +: [new_w, 8.0] }] }, 36.0, "Save user", 1] }, 1] }, then: [{ call: [<.store.ask, "save_user", ""] }] }
                 - if:
@@ -1275,6 +1311,22 @@
                       - set: [<.store.form_password, ""]
                       - set: [<.store.form_roles, "reader"]
                       - set: [<.form_gen, { +: [<.form_gen, 1] }]
+                # access per repo (doc/spec/permissions.md)
+                - decl: [hint_y, f32, { +: [top, 330.0] }]
+                - call: [<.rule, inner, { -: [hint_y, 12.0] }, inner_w]
+                - call: [<.text, inner, hint_y, "ACCESS PER REPO", 0x8796A8FF]
+                - call: [<.text, inner, { +: [hint_y, 26.0] }, "writer           everywhere", 0xB8C3D0FF]
+                - call: [<.text, inner, { +: [hint_y, 48.0] }, "writer@aiml      only in repo aiml", 0xB8C3D0FF]
+                - call: [<.text, inner, { +: [hint_y, 70.0] }, "reader@generic/a/b  below that path", 0xB8C3D0FF]
+                - call: [<.text, inner, { +: [hint_y, 92.0] }, "A repo bundles generic, OCI and exodus;", 0x5F6E80FF]
+                - call: [<.text, inner, { +: [hint_y, 112.0] }, "without settings: generic/, oci/, exodus/<name>.", 0x5F6E80FF]
+                - decl: [repos_line, string, <.store.repo_names]
+                - if: { condition: { eq: [repos_line.len, 0] }, then: [{ set: [repos_line, "none configured"] }] }
+                - decl: [groups_line, string, <.store.group_names]
+                - if: { condition: { eq: [groups_line.len, 0] }, then: [{ set: [groups_line, "none"] }] }
+                - call: [<.text, inner, { +: [hint_y, 142.0] }, "Repos: ${repos_line}", 0x8FC7FFFF]
+                - call: [<.text, inner, { +: [hint_y, 164.0] }, "Groups: ${groups_line}", 0x8FC7FFFF]
+                - call: [<.text, inner, { +: [hint_y, 186.0] }, "Define both under Settings (repos, roles).", 0x5F6E80FF]
 
           - def:
               name: retention_page
@@ -1346,7 +1398,7 @@
                 - set: [<.store.settings, { call: [<.field, inner, { +: [top, 44.0] }, inner_w, "JSON; keys set here override kontor.yaml", "settings", <.store.settings, 0] }]
                 - decl: [save_w, f32, { call: [<.button_w, "Save settings"] }]
                 - if: { condition: { eq: [{ call: [<.button, inner, { +: [top, 112.0] }, save_w, 34.0, "Save settings", 1] }, 1] }, then: [{ call: [<.store.ask, "save_settings", ""] }] }
-                - call: [<.text, inner, { +: [top, 160.0] }, "Keys: public_url, anonymous (role of callers without a token), session_hours, roles", 0x5F6E80FF]
+                - call: [<.text, inner, { +: [top, 160.0] }, "Keys: public_url, anonymous, session_hours, roles (groups: [\"read\", \"write@aiml\"]), repos ({\"aiml\": [\"generic/aiml\", \"oci/aiml\"]})", 0x5F6E80FF]
 
           # One frame of the whole page.
           - def:

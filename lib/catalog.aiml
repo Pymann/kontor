@@ -32,6 +32,44 @@
       - [by_published, i32, 0]
       - [limit, i32, 1000]
       - [offset, i32, 0]
+      # "" = everything; else comma-separated generic prefixes the caller may
+      # read (doc/spec/permissions.md): only what lies below them is listed
+      - [visible, string, ""]
+
+# A generic file at `path` lies below one of the `visible` prefixes ("" = all).
+- def:
+    name: visible_file
+    args: [[visible, string], [path, string]]
+    return: i32
+    body:
+      - if: { condition: { eq: [visible.len, 0] }, then: [{ return: [1] }] }
+      - decl: [plist, list<string>, { call: [visible.split, ","] }]
+      - decl: [idx, i32, 0]
+      - while:
+          condition: { lt: [idx, plist.len] }
+          body:
+            - decl: [one, string, { call: [plist.get, idx] }]
+            - if: { condition: { or: [{ eq: [one, path] }, { call: [path.starts_with, "${one}/"] }] }, then: [{ return: [1] }] }
+            - set: [idx, { +: [idx, 1] }]
+      - return: [0]
+
+# A generic directory is shown when it lies below a visible prefix or leads
+# to one.
+- def:
+    name: visible_dir
+    args: [[visible, string], [path, string]]
+    return: i32
+    body:
+      - if: { condition: { eq: [{ call: [kontor.catalog.visible_file, visible, path] }, 1] }, then: [{ return: [1] }] }
+      - decl: [plist, list<string>, { call: [visible.split, ","] }]
+      - decl: [idx, i32, 0]
+      - while:
+          condition: { lt: [idx, plist.len] }
+          body:
+            - decl: [one, string, { call: [plist.get, idx] }]
+            - if: { condition: { call: [one.starts_with, "${path}/"] }, then: [{ return: [1] }] }
+            - set: [idx, { +: [idx, 1] }]
+      - return: [0]
 
 - class:
     name: Catalog
@@ -321,7 +359,7 @@
       # GET /api/v1/catalog/generic?prefix=<p> (FW-32); `prefix` is safe.
       - def:
           name: generic_json
-          args: [[prefix, string]]
+          args: [[prefix, string], [visible, string]]
           return: string
           body:
             - decl: [base, string, "${<.data_dir}/generic"]
@@ -336,8 +374,10 @@
                   - decl: [entry, string, { call: [subs.get, idx] }]
                   - decl: [edir, string, "${base}/${entry}"]
                   - decl: [ename, string, { call: [kontor.text.json_str, entry] }]
+                  - decl: [epath, string, entry]
+                  - if: { condition: { gt: [prefix.len, 0] }, then: [{ set: [epath, "${prefix}/${entry}"] }] }
                   - if:
-                      condition: { call: [io.exists, "${edir}/blob.sha256"] }
+                      condition: { and: [{ call: [io.exists, "${edir}/blob.sha256"] }, { eq: [{ call: [kontor.catalog.visible_file, visible, epath] }, 1] }] }
                       then:
                         - decl: [digest, string, { call: [kontor.store.read_text, "${edir}/blob.sha256"] }]
                         - decl: [fmeta, kontor.catalog.Meta, { call: [<.meta, edir] }]
@@ -345,7 +385,7 @@
                         - set: [files, "${files}{\"name\":${ename},\"bytes\":${{ call: [<.blob_bytes, digest] }},\"sha256\":${{ call: [kontor.text.json_str, digest] }},${{ call: [<.meta_json, fmeta] }}}"]
                   - decl: [inner, list<string>, { call: [kontor.store.list_subdirs, edir] }]
                   - if:
-                      condition: { gt: [inner.len, 0] }
+                      condition: { and: [{ gt: [inner.len, 0] }, { eq: [{ call: [kontor.catalog.visible_dir, visible, epath] }, 1] }] }
                       then:
                         - if: { condition: { gt: [dirs.len, 0] }, then: [{ set: [dirs, "${dirs},"] }] }
                         - set: [dirs, "${dirs}${ename}"]
@@ -450,6 +490,10 @@
                       then:
                         - set: [keep, { call: [io.glob_match, match, rel] }]
                   - if:
+                      condition: { and: [{ eq: [keep, 1] }, { eq: [{ call: [kontor.catalog.visible_file, ask.visible, "${lead}${rel}"] }, 0] }] }
+                      then:
+                        - set: [keep, 0]
+                  - if:
                       condition: { eq: [keep, 1] }
                       then:
                         - decl: [full_path, string, "${lead}${rel}"]
@@ -483,9 +527,12 @@
             - while:
                 condition: { lt: [didx, subdirs.len] }
                 body:
-                  - if: { condition: { gt: [dirs.len, 0] }, then: [{ set: [dirs, "${dirs},"] }] }
                   - decl: [dir_path, string, "${lead}${{ call: [subdirs.get, didx] }}"]
-                  - set: [dirs, "${dirs}${{ call: [kontor.text.json_str, dir_path] }}"]
+                  - if:
+                      condition: { eq: [{ call: [kontor.catalog.visible_dir, ask.visible, dir_path] }, 1] }
+                      then:
+                        - if: { condition: { gt: [dirs.len, 0] }, then: [{ set: [dirs, "${dirs},"] }] }
+                        - set: [dirs, "${dirs}${{ call: [kontor.text.json_str, dir_path] }}"]
                   - set: [didx, { +: [didx, 1] }]
             - return: ["{\"prefix\":${{ call: [kontor.text.json_str, prefix] }},\"items\":[${items}],\"dirs\":[${dirs}],\"total\":${keys.len},\"offset\":${offset},\"limit\":${limit}}"]
 

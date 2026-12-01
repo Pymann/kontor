@@ -4,10 +4,12 @@
 # operator's hand-written file.
 #
 #   {"public_url": "...", "anonymous": "<role>|none", "session_hours": N,
-#    "roles": {"<name>": ["read", ...]}}
+#    "roles": {"<name>": ["read", "write@<repo>", ...]},
+#    "repos": {"<name>": ["generic/<prefix>", "oci/<prefix>", ...]}}
 #
 # Roles here add to the built-ins and to kontor.yaml's `roles:`; a built-in
-# role cannot be redefined.
+# role cannot be redefined.  Repos add to kontor.yaml's `repos:` and override
+# a repo of the same name (doc/spec/permissions.md).
 
 - namespace: kontor.settings
 
@@ -30,6 +32,9 @@
       - [file_anonymous, string, "", { access: public }]
       - [file_session_hours, string, "", { access: public }]
       - [file_roles, map<string:string>, null, { access: public }]
+      # repo → comma-separated prefixes ("" = the default prefixes)
+      - [repos, map<string:string>, null, { access: public }]
+      - [file_repos, map<string:string>, null, { access: public }]
     methods:
       - def:
           name: is_builtin
@@ -40,14 +45,53 @@
             - if: { condition: { ge: [{ call: [names.index_of, role] }, 0] }, then: [{ return: [1] }] }
             - return: [0]
 
+      # `act` is an action, or `<action>@<scope>` for read, write, delete
+      # and * (doc/spec/permissions.md).
       - def:
           name: is_action
-          args: [[act, string]]
+          args: [[act, string], [acl, ref<kontor.auth.AccessControl>]]
           return: i32
           body:
+            - decl: [at_pos, i32, { call: [act.index_of, "@"] }]
+            - if:
+                condition: { ge: [at_pos, 0] }
+                then:
+                  - decl: [scoped, list<string>, ["read", "write", "delete", "*"]]
+                  - if: { condition: { lt: [{ call: [scoped.index_of, { call: [act.substr, 0, at_pos] }] }, 0] }, then: [{ return: [0] }] }
+                  - return: [{ call: [acl.valid_scope, { call: [act.substr, { +: [at_pos, 1] }] }] }]
             - decl: [names, list<string>, ["read", "write", "delete", "admin", "webhook_admin", "*"]]
             - if: { condition: { ge: [{ call: [names.index_of, act] }, 0] }, then: [{ return: [1] }] }
             - return: [0]
+
+      # The role name of a role entry (`writer@aiml` → `writer`).
+      - def:
+          name: base_role
+          args: [[entry, string]]
+          return: string
+          body:
+            - decl: [at_pos, i32, { call: [entry.index_of, "@"] }]
+            - if: { condition: { lt: [at_pos, 0] }, then: [{ return: [entry] }] }
+            - return: [{ call: [entry.substr, 0, at_pos] }]
+
+      # "" or the error of a repo definition.
+      - def:
+          name: repo_problem
+          args: [[name, string], [csv, string]]
+          return: string
+          body:
+            - if:
+                condition: { or: [{ eq: [{ call: [kontor.auth.valid_name, name] }, 0] }, { eq: [{ call: [kontor.auth.is_area, name] }, 1] }, { ge: [{ call: [name.index_of, "@"] }, 0] }] }
+                then:
+                  - return: ["invalid repo name '${name}'"]
+            - decl: [plist, list<string>, { call: [kontor.auth.csv_list, csv] }]
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, plist.len] }
+                body:
+                  - decl: [one, string, { call: [plist.get, idx] }]
+                  - if: { condition: { eq: [{ call: [kontor.auth.valid_prefix, one] }, 0] }, then: [{ return: ["repo '${name}': '${one}' is not a prefix below generic/, oci/ or exodus/"] }] }
+                  - set: [idx, { +: [idx, 1] }]
+            - return: [""]
 
       - def:
           name: settings_path
@@ -77,6 +121,14 @@
                       body:
                         - call: [<.file_roles.put, { call: [yaml.key, kroles, kidx] }, { call: [kontor.auth.seq_csv, { call: [yaml.value, kroles, kidx] }] }]
                         - set: [kidx, { +: [kidx, 1] }]
+                  - decl: [krepos, ref<yaml_node>, { call: [yaml.get, kroot, "repos"] }]
+                  - decl: [kpcount, i32, { call: [yaml.size, krepos] }]
+                  - decl: [kpidx, i32, 0]
+                  - while:
+                      condition: { lt: [kpidx, kpcount] }
+                      body:
+                        - call: [<.file_repos.put, { call: [yaml.key, krepos, kpidx] }, { call: [kontor.auth.repo_csv, { call: [yaml.value, krepos, kpidx] }] }]
+                        - set: [kpidx, { +: [kpidx, 1] }]
                   - call: [yaml.free, kdoc]
             - decl: [spath, string, { call: [<.settings_path] }]
             - if:
@@ -101,13 +153,21 @@
                 body:
                   - call: [<.roles.put, { call: [yaml.key, rnode, ridx] }, { call: [kontor.auth.seq_csv, { call: [yaml.value, rnode, ridx] }] }]
                   - set: [ridx, { +: [ridx, 1] }]
+            - decl: [pnode, ref<yaml_node>, { call: [yaml.get, root, "repos"] }]
+            - decl: [pcount, i32, { call: [yaml.size, pnode] }]
+            - decl: [pidx, i32, 0]
+            - while:
+                condition: { lt: [pidx, pcount] }
+                body:
+                  - call: [<.repos.put, { call: [yaml.key, pnode, pidx] }, { call: [kontor.auth.repo_csv, { call: [yaml.value, pnode, pidx] }] }]
+                  - set: [pidx, { +: [pidx, 1] }]
             - call: [yaml.free, doc]
 
       # Puts the settings into effect on `acl` (FW-61).  `previous` are the
       # roles this object had applied before (removed from acl when gone).
       - def:
           name: apply
-          args: [[acl, ref<kontor.auth.AccessControl>], [previous, list<string>]]
+          args: [[acl, ref<kontor.auth.AccessControl>], [previous, list<string>], [previous_repos, list<string>]]
           body:
             - if: { condition: { gt: [<.anonymous.len, 0] }, then: [{ set: [acl.anonymous_role, <.anonymous] }] }
             - if: { condition: { gt: [<.session_hours, 0] }, then: [{ set: [acl.session_hours, <.session_hours] }] }
@@ -134,6 +194,30 @@
                   - decl: [rname, string, { call: [names.get, idx] }]
                   - call: [acl.roles.put, rname, { call: [<.roles.get, rname] }]
                   - set: [idx, { +: [idx, 1] }]
+            # repos the same way: gone ones fall back to kontor.yaml or vanish
+            - decl: [gidx, i32, 0]
+            - while:
+                condition: { lt: [gidx, previous_repos.len] }
+                body:
+                  - decl: [gone_repo, string, { call: [previous_repos.get, gidx] }]
+                  - if:
+                      condition: { eq: [{ call: [<.repos.contains, gone_repo] }, 0] }
+                      then:
+                        - if:
+                            condition: { eq: [{ call: [<.file_repos.contains, gone_repo] }, 1] }
+                            then:
+                              - call: [acl.repos.put, gone_repo, { call: [<.file_repos.get, gone_repo] }]
+                            else:
+                              - if: { condition: { eq: [{ call: [acl.repos.contains, gone_repo] }, 1] }, then: [{ call: [acl.repos.remove, gone_repo] }] }
+                  - set: [gidx, { +: [gidx, 1] }]
+            - decl: [rnames, list<string>, { call: [<.repos.keys] }]
+            - decl: [ridx, i32, 0]
+            - while:
+                condition: { lt: [ridx, rnames.len] }
+                body:
+                  - decl: [pname, string, { call: [rnames.get, ridx] }]
+                  - call: [acl.repos.put, pname, { call: [<.repos.get, pname] }]
+                  - set: [ridx, { +: [ridx, 1] }]
 
       - def:
           name: role_names
@@ -165,7 +249,14 @@
                         - decl: [who, string, { call: [yaml.scalar, { call: [yaml.get, root, "name"] }] }]
                         - if: { condition: { eq: [who.len, 0] }, then: [{ set: [who, { call: [yaml.scalar, { call: [yaml.get, root, "owner"] }] }] }] }
                         - call: [yaml.free, doc]
-                        - decl: [held, list<string>, { call: [kontor.auth.csv_list, csv] }]
+                        - decl: [held_raw, list<string>, { call: [kontor.auth.csv_list, csv] }]
+                        - decl: [held, list<string>, []]
+                        - decl: [hidx, i32, 0]
+                        - while:
+                            condition: { lt: [hidx, held_raw.len] }
+                            body:
+                              - call: [held.push, { call: [<.base_role, { call: [held_raw.get, hidx] }] }]
+                              - set: [hidx, { +: [hidx, 1] }]
                         - if:
                             condition: { and: [{ ge: [{ call: [held.index_of, role] }, 0] }, { lt: [{ call: [out.index_of, who] }, 0] }] }
                             then:
@@ -234,13 +325,32 @@
                       body:
                         - decl: [act, string, { call: [acts.get, aidx] }]
                         - if:
-                            condition: { eq: [{ call: [<.is_action, act] }, 0] }
+                            condition: { eq: [{ call: [<.is_action, act, acl] }, 0] }
                             then:
                               - call: [yaml.free, doc]
-                              - return: ["400 unknown action '${act}' in role '${rname}' (read, write, delete, admin, webhook_admin, *)"]
+                              - return: ["400 unknown action '${act}' in role '${rname}' (read, write, delete, admin, webhook_admin, *; read, write, delete and * also as <action>@<repo or prefix>)"]
                         - set: [aidx, { +: [aidx, 1] }]
                   - call: [new_roles.put, rname, csv]
                   - set: [ridx, { +: [ridx, 1] }]
+            - decl: [pnode, ref<yaml_node>, { call: [yaml.get, root, "repos"] }]
+            - decl: [has_repos, i32, 0]
+            - if: { condition: { eq: [{ call: [yaml.kind, pnode] }, yaml.mapping] }, then: [{ set: [has_repos, 1] }] }
+            - decl: [new_repos, map<string:string>]
+            - decl: [pcount, i32, { call: [yaml.size, pnode] }]
+            - decl: [pidx, i32, 0]
+            - while:
+                condition: { and: [{ eq: [has_repos, 1] }, { lt: [pidx, pcount] }] }
+                body:
+                  - decl: [pname, string, { call: [yaml.key, pnode, pidx] }]
+                  - decl: [pcsv, string, { call: [kontor.auth.repo_csv, { call: [yaml.value, pnode, pidx] }] }]
+                  - decl: [pprob, string, { call: [<.repo_problem, pname, pcsv] }]
+                  - if:
+                      condition: { gt: [pprob.len, 0] }
+                      then:
+                        - call: [yaml.free, doc]
+                        - return: ["400 ${pprob}"]
+                  - call: [new_repos.put, pname, pcsv]
+                  - set: [pidx, { +: [pidx, 1] }]
             - call: [yaml.free, doc]
             - if:
                 condition: { and: [{ gt: [new_url.len, 0] }, { eq: [{ call: [new_url.starts_with, "http://"] }, 0] }, { eq: [{ call: [new_url.starts_with, "https://"] }, 0] }] }
@@ -279,15 +389,21 @@
                 condition: { and: [{ gt: [new_anon.len, 0] }, { neq: [new_anon, "none"] }] }
                 then:
                   - decl: [known, i32, 0]
-                  - if: { condition: { eq: [{ call: [<.is_builtin, new_anon] }, 1] }, then: [{ set: [known, 1] }] }
-                  - if: { condition: { eq: [{ call: [new_roles.contains, new_anon] }, 1] }, then: [{ set: [known, 1] }] }
-                  - if: { condition: { eq: [{ call: [<.file_roles.contains, new_anon] }, 1] }, then: [{ set: [known, 1] }] }
-                  - if: { condition: { and: [{ eq: [has_roles, 0] }, { eq: [{ call: [<.roles.contains, new_anon] }, 1] }] }, then: [{ set: [known, 1] }] }
+                  - decl: [anon_role, string, { call: [<.base_role, new_anon] }]
+                  - if: { condition: { eq: [{ call: [<.is_builtin, anon_role] }, 1] }, then: [{ set: [known, 1] }] }
+                  - if: { condition: { eq: [{ call: [new_roles.contains, anon_role] }, 1] }, then: [{ set: [known, 1] }] }
+                  - if: { condition: { eq: [{ call: [<.file_roles.contains, anon_role] }, 1] }, then: [{ set: [known, 1] }] }
+                  - if: { condition: { and: [{ eq: [has_roles, 0] }, { eq: [{ call: [<.roles.contains, anon_role] }, 1] }] }, then: [{ set: [known, 1] }] }
+                  - if:
+                      condition: { neq: [anon_role, new_anon] }
+                      then:
+                        - if: { condition: { eq: [{ call: [acl.valid_scope, { call: [new_anon.substr, { +: [anon_role.len, 1] }] }] }, 0] }, then: [{ set: [known, 0] }] }
                   - if:
                       condition: { eq: [known, 0] }
                       then:
-                        - return: ["400 anonymous must be 'none' or an existing role"]
+                        - return: ["400 anonymous must be 'none' or an existing role (optionally <role>@<repo or prefix>)"]
             - decl: [before, list<string>, { call: [<.roles.keys] }]
+            - decl: [before_repos, list<string>, { call: [<.repos.keys] }]
             - if: { condition: { gt: [new_url.len, 0] }, then: [{ set: [<.public_url, new_url] }] }
             - if: { condition: { gt: [new_anon.len, 0] }, then: [{ set: [<.anonymous, new_anon] }] }
             - if: { condition: { gt: [new_hours, 0] }, then: [{ set: [<.session_hours, new_hours] }] }
@@ -308,8 +424,25 @@
                         - decl: [nname, string, { call: [nnames.get, nidx] }]
                         - call: [<.roles.put, nname, { call: [new_roles.get, nname] }]
                         - set: [nidx, { +: [nidx, 1] }]
+            - if:
+                condition: { eq: [has_repos, 1] }
+                then:
+                  - decl: [bpidx, i32, 0]
+                  - while:
+                      condition: { lt: [bpidx, before_repos.len] }
+                      body:
+                        - call: [<.repos.remove, { call: [before_repos.get, bpidx] }]
+                        - set: [bpidx, { +: [bpidx, 1] }]
+                  - decl: [npnames, list<string>, { call: [new_repos.keys] }]
+                  - decl: [npidx, i32, 0]
+                  - while:
+                      condition: { lt: [npidx, npnames.len] }
+                      body:
+                        - decl: [npname, string, { call: [npnames.get, npidx] }]
+                        - call: [<.repos.put, npname, { call: [new_repos.get, npname] }]
+                        - set: [npidx, { +: [npidx, 1] }]
             - call: [<.save]
-            - call: [<.apply, acl, before]
+            - call: [<.apply, acl, before, before_repos]
             - return: [""]
 
       - def:
@@ -337,7 +470,8 @@
             - if: { condition: { gt: [<.anonymous.len, 0] }, then: [{ set: [parts, "${parts}\"anonymous\":${{ call: [kontor.text.json_str, <.anonymous] }},"] }] }
             - if: { condition: { gt: [<.session_hours, 0] }, then: [{ set: [parts, "${parts}\"session_hours\":${<.session_hours},"] }] }
             - decl: [mine, map<string:string>, <.roles]
-            - set: [parts, "${parts}\"roles\":${{ call: [<.roles_json, mine] }}"]
+            - decl: [my_repos, map<string:string>, <.repos]
+            - set: [parts, "${parts}\"roles\":${{ call: [<.roles_json, mine] }},\"repos\":${{ call: [<.roles_json, my_repos] }}"]
             - call: [kontor.store.write_text, <.data_dir, "${<.data_dir}/config", "settings.yaml", "{${parts}}\n"]
 
       # GET /api/v1/settings (FW-60): effective values and where each comes from.
@@ -368,4 +502,13 @@
                       then:
                         - call: [custom.put, rname, { call: [acl.roles.get, rname] }]
                   - set: [idx, { +: [idx, 1] }]
-            - return: ["{\"public_url\":${{ call: [kontor.text.json_str, effective_url] }},\"anonymous\":${{ call: [kontor.text.json_str, acl.anonymous_role] }},\"session_hours\":${acl.session_hours},\"roles\":${{ call: [<.roles_json, custom] }},\"source\":{\"public_url\":\"${src_url}\",\"anonymous\":\"${src_anon}\",\"session_hours\":\"${src_hours}\"}}"]
+            - decl: [eff_repos, map<string:string>]
+            - decl: [pnames, list<string>, { call: [acl.repos.keys] }]
+            - decl: [pidx, i32, 0]
+            - while:
+                condition: { lt: [pidx, pnames.len] }
+                body:
+                  - decl: [pname, string, { call: [pnames.get, pidx] }]
+                  - call: [eff_repos.put, pname, { call: [acl.repos.get, pname] }]
+                  - set: [pidx, { +: [pidx, 1] }]
+            - return: ["{\"public_url\":${{ call: [kontor.text.json_str, effective_url] }},\"anonymous\":${{ call: [kontor.text.json_str, acl.anonymous_role] }},\"session_hours\":${acl.session_hours},\"roles\":${{ call: [<.roles_json, custom] }},\"repos\":${{ call: [<.roles_json, eff_repos] }},\"source\":{\"public_url\":\"${src_url}\",\"anonymous\":\"${src_anon}\",\"session_hours\":\"${src_hours}\"}}"]

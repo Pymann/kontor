@@ -24,13 +24,8 @@
 - import: "transfers.aiml"
 - import: "generic.aiml"
 - import: "licensing.aiml"
+- import: "layers.aiml"
 
-# Media types of a cosmos run-layers artifact (contract §3).
-- def:
-    name: run_layers_type
-    return: string
-    body:
-      - return: ["application/vnd.cosmos.run-layers.v1+json"]
 
 - class:
     name: RepositoryApi
@@ -103,7 +98,7 @@
             - call: [set_new.load]
             - decl: [no_roles, list<string>, []]
             - decl: [acl_now, ref<kontor.auth.AccessControl>, <.acl]
-            - call: [set_new.apply, acl_now, no_roles]
+            - call: [set_new.apply, acl_now, no_roles, no_roles]
             - if:
                 condition: { gt: [set_new.public_url.len, 0] }
                 then:
@@ -138,20 +133,25 @@
       # → 401 with a Basic challenge (docker/skopeo then send credentials);
       # valid credentials without the right → 403.  `oci` selects the OCI
       # error body format.
+      #
+      # `resource` ("generic/<path>", "exodus/<name>", "oci/<repo>") lets a
+      # grant scoped to a repo or prefix count (doc/spec/permissions.md);
+      # "" asks for the right everywhere.
       - def:
-          name: authorize_as
-          args: [[xch, ref<kontor.http.Exchange>], [action, string], [oci, i32]]
+          name: authorize_scoped
+          args: [[xch, ref<kontor.http.Exchange>], [action, string], [oci, i32], [resource, string]]
           return: kontor.auth.Principal
           body:
             - decl: [who, kontor.auth.Principal, { call: [<.licensing.authenticate, <.acl, { call: [xch.header, "authorization"] }] }]
             - if:
-                condition: { and: [{ eq: [who.valid, 1] }, { eq: [{ call: [<.acl.allows, who.roles, action] }, 1] }] }
+                condition: { and: [{ eq: [who.valid, 1] }, { eq: [{ call: [<.acl.allows_on, who.roles, action, resource] }, 1] }] }
                 then:
                   - set: [xch.user, who.name]
                   - return: [who]
             - decl: [status, i32, 403]
             - decl: [code, string, "DENIED"]
             - decl: [message, string, "requires the '${action}' right"]
+            - if: { condition: { gt: [resource.len, 0] }, then: [{ set: [message, "requires the '${action}' right on ${resource}"] }] }
             - if:
                 condition: { or: [{ eq: [who.valid, 0] }, { eq: [who.kind, "anonymous"] }] }
                 then:
@@ -169,11 +169,25 @@
             - return: [denied]
 
       - def:
+          name: authorize_as
+          args: [[xch, ref<kontor.http.Exchange>], [action, string], [oci, i32]]
+          return: kontor.auth.Principal
+          body:
+            - return: [{ call: [<.authorize_scoped, xch, action, oci, ""] }]
+
+      - def:
           name: authorize
           args: [[xch, ref<kontor.http.Exchange>], [action, string]]
           return: kontor.auth.Principal
           body:
-            - return: [{ call: [<.authorize_as, xch, action, 0] }]
+            - return: [{ call: [<.authorize_scoped, xch, action, 0, ""] }]
+
+      - def:
+          name: authorize_on
+          args: [[xch, ref<kontor.http.Exchange>], [action, string], [resource, string]]
+          return: kontor.auth.Principal
+          body:
+            - return: [{ call: [<.authorize_scoped, xch, action, 0, resource] }]
 
       # Publishes the registry's pending events to the webhook hub.
       - def:
@@ -218,10 +232,10 @@
           name: generic_put
           args: [[xch, ref<kontor.http.Exchange>]]
           body:
-            - decl: [who, kontor.auth.Principal, { call: [<.authorize, xch, "write"] }]
-            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - decl: [rel, string, { call: [<.generic_path, xch] }]
             - if: { condition: { eq: [rel.len, 0] }, then: [{ return: [] }] }
+            - decl: [who, kontor.auth.Principal, { call: [<.authorize_on, xch, "write", "generic/${rel}"] }]
+            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - decl: [size, i64, { call: [xch.body_len] }]
             - decl: [stored, string, { call: [kontor.generic.store_body, <.data_dir, xch] }]
             - if: { condition: { eq: [stored.len, 0] }, then: [{ return: [] }] }
@@ -238,10 +252,10 @@
           name: generic_delete
           args: [[xch, ref<kontor.http.Exchange>]]
           body:
-            - decl: [who, kontor.auth.Principal, { call: [<.authorize, xch, "delete"] }]
-            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - decl: [rel, string, { call: [<.generic_path, xch] }]
             - if: { condition: { eq: [rel.len, 0] }, then: [{ return: [] }] }
+            - decl: [who, kontor.auth.Principal, { call: [<.authorize_on, xch, "delete", "generic/${rel}"] }]
+            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - decl: [snapshot, ref<kontor.graph.DependencyGraph>, <.graph]
             - decl: [cat, ref<kontor.catalog.Catalog>, <.catalog]
             - decl: [kept, string, { call: [<.house.delete_generic, rel, who.name, snapshot, cat] }]
@@ -285,10 +299,12 @@
                         - set: [dir_rel, { call: [full.substr, cut, dir_len] }]
                   - call: [<.list_generic, xch, dir_rel]
                   - return: []
-            - decl: [who, kontor.auth.Principal, { call: [<.authorize, xch, "read"] }]
-            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - decl: [rel, string, { call: [<.generic_path, xch] }]
-            - if: { condition: { or: [{ eq: [rel.len, 0] }, { eq: [{ call: [<.licensing.gate, xch, <.acl, who, "generic/${rel}"] }, 0] }] }, then: [{ return: [] }] }
+            - if: { condition: { eq: [rel.len, 0] }, then: [{ return: [] }] }
+            - decl: [who, kontor.auth.Principal, { call: [<.authorize_on, xch, "read", "generic/${rel}"] }]
+            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
+            - decl: [acl_now, ref<kontor.auth.AccessControl>, <.acl]
+            - if: { condition: { eq: [{ call: [<.licensing.gate, xch, acl_now, who, "generic/${rel}"] }, 0] }, then: [{ return: [] }] }
             - decl: [digest, string, { call: [kontor.store.read_text, "${<.data_dir}/generic/${rel}/blob.sha256"] }]
             - if:
                 condition: { eq: [digest.len, 0] }
@@ -360,13 +376,13 @@
           static_off: ["str_cmp"]
           args: [[xch, ref<kontor.http.Exchange>], [prefix, string]]
           body:
-            - decl: [who, kontor.auth.Principal, { call: [<.authorize, xch, "read"] }]
-            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - if:
                 condition: { and: [{ gt: [prefix.len, 0] }, { eq: [{ call: [kontor.text.safe_rel_path, prefix] }, 0] }] }
                 then:
                   - call: [xch.error, 400, "invalid prefix"]
                   - return: []
+            - decl: [visible, string, { call: [<.generic_visible, xch, prefix] }]
+            - if: { condition: { eq: [visible, "-"] }, then: [{ return: [] }] }
             - decl: [match, string, { call: [xch.query, "match"] }]
             - if:
                 condition: { and: [{ gt: [match.len, 0] }, { eq: [{ call: [kontor.text.safe_rel_path, match] }, 0] }] }
@@ -416,7 +432,31 @@
             - set: [ask.by_published, by_published]
             - set: [ask.limit, limit]
             - set: [ask.offset, offset]
+            - set: [ask.visible, visible]
             - call: [xch.json, 200, { call: [<.catalog.list_generic_json, ask] }]
+
+      # Who may list generic `prefix`: "" = everything below it; a
+      # comma-separated list of generic prefixes = only what lies below those
+      # (a reader scoped to repos or prefixes); "-" = refused, the answer was
+      # sent (doc/spec/permissions.md).
+      - def:
+          name: generic_visible
+          args: [[xch, ref<kontor.http.Exchange>], [prefix, string]]
+          return: string
+          body:
+            - decl: [resource, string, "generic"]
+            - if: { condition: { gt: [prefix.len, 0] }, then: [{ set: [resource, "generic/${prefix}"] }] }
+            - decl: [who, kontor.auth.Principal, { call: [<.licensing.authenticate, <.acl, { call: [xch.header, "authorization"] }] }]
+            - decl: [out, string, ""]
+            - if: { condition: { eq: [who.valid, 1] }, then: [{ set: [out, { call: [<.acl.generic_visible, who.roles, resource] }] }] }
+            - if:
+                condition: { gt: [out.len, 0] }
+                then:
+                  - set: [xch.user, who.name]
+                  - return: [out]
+            - decl: [checked, kontor.auth.Principal, { call: [<.authorize_on, xch, "read", resource] }]
+            - if: { condition: { eq: [checked.valid, 0] }, then: [{ return: ["-"] }] }
+            - return: [""]
 
       - def:
           name: list_generic_query
@@ -438,9 +478,14 @@
           name: list_versions
           args: [[xch, ref<kontor.http.Exchange>]]
           body:
-            - decl: [who, kontor.auth.Principal, { call: [<.authorize, xch, "read"] }]
-            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - decl: [name, string, { call: [xch.param, "name"] }]
+            - if:
+                condition: { eq: [{ call: [kontor.text.safe_segment, name] }, 0] }
+                then:
+                  - call: [xch.error, 400, "invalid project name or match"]
+                  - return: []
+            - decl: [who, kontor.auth.Principal, { call: [<.authorize_on, xch, "read", "exodus/${name}"] }]
+            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - decl: [match, string, { call: [xch.query, "match"] }]
             - decl: [bad_name, i32, 0]
             - if: { condition: { eq: [{ call: [kontor.text.safe_segment, name] }, 0] }, then: [{ set: [bad_name, 1] }] }
@@ -488,10 +533,11 @@
           name: manifest_put
           args: [[xch, ref<kontor.http.Exchange>]]
           body:
-            - decl: [who, kontor.auth.Principal, { call: [<.authorize, xch, "write"] }]
-            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - decl: [dir, string, { call: [<.project_dir, xch] }]
             - if: { condition: { eq: [dir.len, 0] }, then: [{ return: [] }] }
+            - decl: [proj, string, { call: [xch.param, "name"] }]
+            - decl: [who, kontor.auth.Principal, { call: [<.authorize_on, xch, "write", "exodus/${proj}"] }]
+            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - decl: [name, string, { call: [xch.param, "name"] }]
             - decl: [version, string, { call: [xch.param, "version"] }]
             # FW-47a: only the admin right overwrites a published version or
@@ -543,10 +589,11 @@
           name: manifest_get
           args: [[xch, ref<kontor.http.Exchange>]]
           body:
-            - decl: [who, kontor.auth.Principal, { call: [<.authorize, xch, "read"] }]
-            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - decl: [dir, string, { call: [<.project_dir, xch] }]
             - if: { condition: { eq: [dir.len, 0] }, then: [{ return: [] }] }
+            - decl: [proj, string, { call: [xch.param, "name"] }]
+            - decl: [who, kontor.auth.Principal, { call: [<.authorize_on, xch, "read", "exodus/${proj}"] }]
+            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - if:
                 condition: { call: [io.exists, "${dir}/tombstone.json"] }
                 then:
@@ -565,10 +612,11 @@
           name: package_put
           args: [[xch, ref<kontor.http.Exchange>]]
           body:
-            - decl: [who, kontor.auth.Principal, { call: [<.authorize, xch, "write"] }]
-            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - decl: [dir, string, { call: [<.project_dir, xch] }]
             - if: { condition: { eq: [dir.len, 0] }, then: [{ return: [] }] }
+            - decl: [proj, string, { call: [xch.param, "name"] }]
+            - decl: [who, kontor.auth.Principal, { call: [<.authorize_on, xch, "write", "exodus/${proj}"] }]
+            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - decl: [name, string, { call: [xch.param, "name"] }]
             - decl: [version, string, { call: [xch.param, "version"] }]
             # FW-47a: only the admin right overwrites a published version or
@@ -610,10 +658,13 @@
           name: package_get
           args: [[xch, ref<kontor.http.Exchange>]]
           body:
-            - decl: [who, kontor.auth.Principal, { call: [<.authorize, xch, "read"] }]
-            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - decl: [dir, string, { call: [<.project_dir, xch] }]
-            - if: { condition: { or: [{ eq: [dir.len, 0] }, { eq: [{ call: [<.licensing.gate, xch, <.acl, who, { call: [dir.substr, { +: [<.data_dir.len, 1] }] }] }, 0] }] }, then: [{ return: [] }] }
+            - if: { condition: { eq: [dir.len, 0] }, then: [{ return: [] }] }
+            - decl: [proj, string, { call: [xch.param, "name"] }]
+            - decl: [who, kontor.auth.Principal, { call: [<.authorize_on, xch, "read", "exodus/${proj}"] }]
+            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
+            - decl: [acl_now, ref<kontor.auth.AccessControl>, <.acl]
+            - if: { condition: { eq: [{ call: [<.licensing.gate, xch, acl_now, who, { call: [dir.substr, { +: [<.data_dir.len, 1] }] }] }, 0] }, then: [{ return: [] }] }
             - if:
                 condition: { call: [io.exists, "${dir}/tombstone.json"] }
                 then:
@@ -704,7 +755,7 @@
                         - if: { condition: { gt: [granted.len, 0] }, then: [{ set: [granted, "${granted},"] }] }
                         - set: [granted, "${granted}\"${action}\""]
                   - set: [aidx, { +: [aidx, 1] }]
-            - call: [xch.json, 200, "{\"name\":${{ call: [kontor.text.json_str, who.name] }},\"kind\":\"${who.kind}\",\"roles\":${{ call: [kontor.auth.csv_json, who.roles] }},\"rights\":[${granted}]}"]
+            - call: [xch.json, 200, "{\"name\":${{ call: [kontor.text.json_str, who.name] }},\"kind\":\"${who.kind}\",\"roles\":${{ call: [kontor.auth.csv_json, who.roles] }},\"rights\":[${granted}],\"scoped\":${{ call: [<.acl.scoped_json, who.roles] }}}"]
 
       # ── SAML single sign-on (contract §6) ─────────────────────────────────
       # GET /api/v1/sso/saml/login?relay=/path → 302 to the IdP.
@@ -1022,14 +1073,14 @@
           name: catalog_project
           args: [[xch, ref<kontor.http.Exchange>]]
           body:
-            - decl: [who, kontor.auth.Principal, { call: [<.authorize, xch, "read"] }]
-            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - decl: [name, string, { call: [xch.param, "name"] }]
             - if:
                 condition: { eq: [{ call: [kontor.text.safe_segment, name] }, 0] }
                 then:
                   - call: [xch.error, 400, "invalid project name"]
                   - return: []
+            - decl: [who, kontor.auth.Principal, { call: [<.authorize_on, xch, "read", "exodus/${name}"] }]
+            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - decl: [snapshot, ref<kontor.graph.DependencyGraph>, <.graph]
             - decl: [body, string, { call: [<.catalog.project_json, snapshot, name, { call: [<.house.protected] }, <.public_url] }]
             - if:
@@ -1043,15 +1094,15 @@
           name: catalog_generic
           args: [[xch, ref<kontor.http.Exchange>]]
           body:
-            - decl: [who, kontor.auth.Principal, { call: [<.authorize, xch, "read"] }]
-            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - decl: [prefix, string, { call: [xch.query, "prefix"] }]
             - if:
                 condition: { and: [{ gt: [prefix.len, 0] }, { eq: [{ call: [kontor.text.safe_rel_path, prefix] }, 0] }] }
                 then:
                   - call: [xch.error, 400, "invalid prefix"]
                   - return: []
-            - call: [xch.json, 200, { call: [<.catalog.generic_json, prefix] }]
+            - decl: [visible, string, { call: [<.generic_visible, xch, prefix] }]
+            - if: { condition: { eq: [visible, "-"] }, then: [{ return: [] }] }
+            - call: [xch.json, 200, { call: [<.catalog.generic_json, prefix, visible] }]
 
       - def:
           name: retention_get
@@ -1230,10 +1281,11 @@
           name: exodus_delete
           args: [[xch, ref<kontor.http.Exchange>]]
           body:
-            - decl: [who, kontor.auth.Principal, { call: [<.authorize, xch, "delete"] }]
-            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - decl: [dir, string, { call: [<.project_dir, xch] }]
             - if: { condition: { eq: [dir.len, 0] }, then: [{ return: [] }] }
+            - decl: [proj, string, { call: [xch.param, "name"] }]
+            - decl: [who, kontor.auth.Principal, { call: [<.authorize_on, xch, "delete", "exodus/${proj}"] }]
+            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - decl: [name, string, { call: [xch.param, "name"] }]
             - decl: [version, string, { call: [xch.param, "version"] }]
             - if:
@@ -1431,40 +1483,26 @@
           name: layer_runs
           args: [[xch, ref<kontor.http.Exchange>]]
           body:
-            - decl: [who, kontor.auth.Principal, { call: [<.authorize, xch, "read"] }]
-            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - decl: [pipeline, string, { call: [xch.param, "pipeline"] }]
+            - decl: [who, kontor.auth.Principal, { call: [<.authorize_on, xch, "read", "oci/cosmos-layers/${pipeline}"] }]
+            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - decl: [repo, string, "cosmos-layers/${pipeline}"]
             - if:
                 condition: { eq: [{ call: [kontor.oci.valid_name, repo] }, 0] }
                 then:
                   - call: [xch.error, 400, "invalid pipeline name"]
                   - return: []
-            - decl: [dir, string, { call: [<.registry.repo_dir, repo] }]
-            - decl: [tags, list<string>, { call: [kontor.store.list_files, "${dir}/tags"] }]
-            - decl: [out, string, ""]
-            - decl: [idx, i32, 0]
-            - while:
-                condition: { lt: [idx, tags.len] }
-                body:
-                  - decl: [run_id, string, { call: [tags.get, idx] }]
-                  - decl: [digest, string, { call: [kontor.store.read_text, "${dir}/tags/${run_id}"] }]
-                  - if:
-                      condition: { gt: [out.len, 0] }
-                      then:
-                        - set: [out, "${out},"]
-                  - set: [out, "${out}{\"run_id\":${{ call: [kontor.text.json_str, run_id] }},\"digest\":\"${digest}\"}"]
-                  - set: [idx, { +: [idx, 1] }]
-            - call: [xch.json, 200, "{\"pipeline\":${{ call: [kontor.text.json_str, pipeline] }},\"repository\":${{ call: [kontor.text.json_str, repo] }},\"runs\":[${out}]}"]
+            - decl: [runs, string, { call: [kontor.layers.runs_json, { call: [<.registry.repo_dir, repo] }] }]
+            - call: [xch.json, 200, "{\"pipeline\":${{ call: [kontor.text.json_str, pipeline] }},\"repository\":${{ call: [kontor.text.json_str, repo] }},\"runs\":${runs}}"]
 
       # GET /api/v1/layers/<pipeline>/<run> → the stages of one run.
       - def:
           name: layer_run
           args: [[xch, ref<kontor.http.Exchange>]]
           body:
-            - decl: [who, kontor.auth.Principal, { call: [<.authorize, xch, "read"] }]
-            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - decl: [pipeline, string, { call: [xch.param, "pipeline"] }]
+            - decl: [who, kontor.auth.Principal, { call: [<.authorize_on, xch, "read", "oci/cosmos-layers/${pipeline}"] }]
+            - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - decl: [run_id, string, { call: [xch.param, "run"] }]
             - decl: [repo, string, "cosmos-layers/${pipeline}"]
             - if:
@@ -1478,42 +1516,13 @@
                 then:
                   - call: [xch.error, 404, "no layers for ${pipeline}/${run_id}"]
                   - return: []
-            - decl: [hex, string, { call: [kontor.oci.digest_hex, digest] }]
-            - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse_file, { call: [kontor.store.blob_path, <.data_dir, hex] }] }]
-            - decl: [root, ptr<yaml_node>, { call: [yaml.root, doc] }]
-            - decl: [artifact, string, { call: [yaml.scalar, { call: [yaml.get, root, "artifactType"] }] }]
-            - decl: [layers, ref<yaml_node>, { call: [yaml.get, root, "layers"] }]
-            - decl: [count, i32, { call: [yaml.size, layers] }]
-            - decl: [stages, string, ""]
-            - decl: [total, i64, 0]
-            - decl: [idx, i32, 0]
-            - while:
-                condition: { lt: [idx, count] }
-                body:
-                  - decl: [layer, ref<yaml_node>, { call: [yaml.item, layers, idx] }]
-                  - decl: [notes, ref<yaml_node>, { call: [yaml.get, layer, "annotations"] }]
-                  - decl: [ldigest, string, { call: [yaml.scalar, { call: [yaml.get, layer, "digest"] }] }]
-                  - decl: [lsize, i64, { call: [yaml.scalar, { call: [yaml.get, layer, "size"] }] }]
-                  - decl: [lmedia, string, { call: [yaml.scalar, { call: [yaml.get, layer, "mediaType"] }] }]
-                  - decl: [stage, string, { call: [yaml.scalar, { call: [yaml.get, notes, "cosmos.stage"] }] }]
-                  - decl: [bindings, string, { call: [yaml.scalar, { call: [yaml.get, notes, "cosmos.bindings"] }] }]
-                  - decl: [reuse, string, { call: [yaml.scalar, { call: [yaml.get, notes, "cosmos.reuse"] }] }]
-                  - decl: [step_key, string, { call: [yaml.scalar, { call: [yaml.get, notes, "cosmos.step_key"] }] }]
-                  - decl: [agent, string, { call: [yaml.scalar, { call: [yaml.get, notes, "cosmos.agent"] }] }]
-                  - set: [total, { +: [total, lsize] }]
-                  - if:
-                      condition: { gt: [stages.len, 0] }
-                      then:
-                        - set: [stages, "${stages},"]
-                  - set: [stages, "${stages}{\"index\":${idx},\"stage\":${{ call: [kontor.text.json_str, stage] }},\"bindings\":${{ call: [kontor.text.json_str, bindings] }},\"reuse\":${{ call: [kontor.text.json_str, reuse] }},\"step_key\":${{ call: [kontor.text.json_str, step_key] }},\"agent\":${{ call: [kontor.text.json_str, agent] }},\"digest\":${{ call: [kontor.text.json_str, ldigest] }},\"size\":${lsize},\"media_type\":${{ call: [kontor.text.json_str, lmedia] }}}"]
-                  - set: [idx, { +: [idx, 1] }]
-            - call: [yaml.free, doc]
+            - decl: [answer, string, { call: [kontor.layers.run_json, <.data_dir, digest, pipeline, run_id] }]
             - if:
-                condition: { neq: [artifact, { call: [kontor.api.run_layers_type] }] }
+                condition: { eq: [{ call: [answer.starts_with, "!"] }, 1] }
                 then:
-                  - call: [xch.error, 422, "${repo}:${run_id} is not a cosmos run-layers artifact (${artifact})"]
+                  - call: [xch.error, 422, "${repo}:${run_id} is not a cosmos run-layers artifact (${{ call: [answer.substr, 1] }})"]
                   - return: []
-            - call: [xch.json, 200, "{\"pipeline\":${{ call: [kontor.text.json_str, pipeline] }},\"run_id\":${{ call: [kontor.text.json_str, run_id] }},\"digest\":\"${digest}\",\"total_size\":${total},\"stages\":[${stages}]}"]
+            - call: [xch.json, 200, answer]
 
       # ── OCI registry (/v2/) ────────────────────────────────────────────────
 
@@ -1560,11 +1569,19 @@
                 then:
                   - call: [<.v2_base, xch]
                   - return: []
-            - decl: [who, kontor.auth.Principal, { call: [<.authorize_as, xch, "read", 1] }]
+            - decl: [oci_res, string, "oci/${route.repo}"]
+            # the catalog lists every repository: the read right everywhere
+            - if: { condition: { eq: [route.kind, 2] }, then: [{ set: [oci_res, ""] }] }
+            - decl: [who, kontor.auth.Principal, { call: [<.authorize_scoped, xch, "read", 1, oci_res] }]
             - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - if:
                 condition: { eq: [route.kind, 4] }
                 then:
+                  - if:
+                      condition: { and: [{ eq: [{ call: [<.acl.allows, who.roles, "read"] }, 0] }, { eq: [{ call: [<.registry.repo_has_blob, route.repo, route.ref] }, 0] }] }
+                      then:
+                        - call: [<.registry.fail, xch, 404, "BLOB_UNKNOWN", "blob unknown to repository"]
+                        - return: []
                   - call: [<.registry.get_blob, xch, route]
                   - return: []
             - if:
@@ -1595,7 +1612,7 @@
           body:
             - decl: [route, kontor.oci.Route, { call: [<.v2_route, xch] }]
             - if: { condition: { eq: [route.kind, 0] }, then: [{ return: [] }] }
-            - decl: [who, kontor.auth.Principal, { call: [<.authorize_as, xch, "write", 1] }]
+            - decl: [who, kontor.auth.Principal, { call: [<.authorize_scoped, xch, "write", 1, "oci/${route.repo}"] }]
             - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - if:
                 condition: { and: [{ eq: [route.kind, 5] }, { eq: [route.ref.len, 0] }] }
@@ -1610,7 +1627,7 @@
           body:
             - decl: [route, kontor.oci.Route, { call: [<.v2_route, xch] }]
             - if: { condition: { eq: [route.kind, 0] }, then: [{ return: [] }] }
-            - decl: [who, kontor.auth.Principal, { call: [<.authorize_as, xch, "write", 1] }]
+            - decl: [who, kontor.auth.Principal, { call: [<.authorize_scoped, xch, "write", 1, "oci/${route.repo}"] }]
             - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - if:
                 condition: { eq: [route.kind, 5] }
@@ -1625,7 +1642,7 @@
           body:
             - decl: [route, kontor.oci.Route, { call: [<.v2_route, xch] }]
             - if: { condition: { eq: [route.kind, 0] }, then: [{ return: [] }] }
-            - decl: [who, kontor.auth.Principal, { call: [<.authorize_as, xch, "write", 1] }]
+            - decl: [who, kontor.auth.Principal, { call: [<.authorize_scoped, xch, "write", 1, "oci/${route.repo}"] }]
             - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - if:
                 condition: { eq: [route.kind, 5] }
@@ -1649,11 +1666,11 @@
             - if:
                 condition: { eq: [route.kind, 5] }
                 then:
-                  - decl: [writer, kontor.auth.Principal, { call: [<.authorize_as, xch, "write", 1] }]
+                  - decl: [writer, kontor.auth.Principal, { call: [<.authorize_scoped, xch, "write", 1, "oci/${route.repo}"] }]
                   - if: { condition: { eq: [writer.valid, 0] }, then: [{ return: [] }] }
                   - call: [<.registry.cancel_upload, xch, route]
                   - return: []
-            - decl: [who, kontor.auth.Principal, { call: [<.authorize_as, xch, "delete", 1] }]
+            - decl: [who, kontor.auth.Principal, { call: [<.authorize_scoped, xch, "delete", 1, "oci/${route.repo}"] }]
             - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
             - if:
                 condition: { eq: [route.kind, 6] }

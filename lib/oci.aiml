@@ -255,6 +255,45 @@
             - decl: [encoded, string, { call: [repo.replace, "/", "+"] }]
             - return: ["${<.data_dir}/oci/repos/${encoded}"]
 
+      # 1 when blob `digest` belongs to `repo`: one of its manifests, or the
+      # config or a layer of one.  A caller whose read right is scoped to
+      # some repositories gets only their blobs (doc/spec/permissions.md).
+      - def:
+          name: repo_has_blob
+          args: [[repo, string], [digest, string]]
+          return: i32
+          body:
+            - decl: [hex, string, { call: [kontor.oci.digest_hex, digest] }]
+            - if: { condition: { eq: [hex.len, 0] }, then: [{ return: [0] }] }
+            - decl: [mdir, string, "${{ call: [<.repo_dir, repo] }}/manifests"]
+            - if: { condition: { call: [io.exists, "${mdir}/${hex}"] }, then: [{ return: [1] }] }
+            - decl: [want, string, "sha256:${hex}"]
+            - decl: [mans, list<string>, { call: [kontor.store.list_files, mdir] }]
+            - decl: [midx, i32, 0]
+            - while:
+                condition: { lt: [midx, mans.len] }
+                body:
+                  - decl: [mpath, string, { call: [kontor.store.blob_path, <.data_dir, { call: [mans.get, midx] }] }]
+                  - if:
+                      condition: { call: [io.exists, mpath] }
+                      then:
+                        - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse_file, mpath] }]
+                        - decl: [root, ptr<yaml_node>, { call: [yaml.root, doc] }]
+                        - decl: [found, i32, 0]
+                        - if: { condition: { eq: [{ call: [yaml.scalar, { call: [yaml.get, { call: [yaml.get, root, "config"] }, "digest"] }] }, want] }, then: [{ set: [found, 1] }] }
+                        - decl: [layers, ref<yaml_node>, { call: [yaml.get, root, "layers"] }]
+                        - decl: [lcount, i32, { call: [yaml.size, layers] }]
+                        - decl: [lidx, i32, 0]
+                        - while:
+                            condition: { and: [{ eq: [found, 0] }, { lt: [lidx, lcount] }] }
+                            body:
+                              - if: { condition: { eq: [{ call: [yaml.scalar, { call: [yaml.get, { call: [yaml.item, layers, lidx] }, "digest"] }] }, want] }, then: [{ set: [found, 1] }] }
+                              - set: [lidx, { +: [lidx, 1] }]
+                        - call: [yaml.free, doc]
+                        - if: { condition: { eq: [found, 1] }, then: [{ return: [1] }] }
+                  - set: [midx, { +: [midx, 1] }]
+            - return: [0]
+
       - def:
           name: upload_dir
           return: string

@@ -107,6 +107,61 @@
     body:
       - return: [{ call: [kontor.text.json_list, { call: [kontor.auth.csv_list, csv] }] }]
 
+# A repo's prefixes as written in YAML/JSON — a list, one prefix, or {} / []
+# (the default prefixes) — as a comma-separated string.
+- def:
+    name: repo_csv
+    args: [[node, ptr<yaml_node>]]
+    return: string
+    body:
+      - decl: [kind, i32, { call: [yaml.kind, node] }]
+      - if: { condition: { eq: [kind, yaml.sequence] }, then: [{ return: [{ call: [kontor.auth.seq_csv, node] }] }] }
+      - if: { condition: { eq: [kind, yaml.mapping] }, then: [{ return: [""] }] }
+      - decl: [one, string, { call: [yaml.scalar, node] }]
+      - if: { condition: { eq: [one, null] }, then: [{ return: [""] }] }
+      - return: [one]
+
+# The three areas a grant can name (doc/spec/permissions.md).
+- def:
+    name: is_area
+    static_off: ["str_cmp"]
+    args: [[name, string]]
+    return: i32
+    body:
+      - if: { condition: { or: [{ eq: [name, "generic"] }, { eq: [name, "oci"] }, { eq: [name, "exodus"] }] }, then: [{ return: [1] }] }
+      - return: [0]
+
+# "generic", "generic/aiml", "oci/cosmos-layers", … — an area, optionally
+# followed by a safe relative path.
+- def:
+    name: valid_prefix
+    args: [[prefix, string]]
+    return: i32
+    body:
+      - if: { condition: { eq: [{ call: [kontor.text.safe_rel_path, prefix] }, 0] }, then: [{ return: [0] }] }
+      - decl: [slash, i32, { call: [prefix.index_of, "/"] }]
+      - decl: [area, string, prefix]
+      - if: { condition: { ge: [slash, 0] }, then: [{ set: [area, { call: [prefix.substr, 0, slash] }] }] }
+      - return: [{ call: [kontor.auth.is_area, area] }]
+
+# "<action>|<scope a>|<scope b>" → its three parts.
+- def:
+    name: grant_parts
+    args: [[grant, string]]
+    return: list<string>
+    body:
+      - return: [{ call: [grant.split, "|"] }]
+
+# `prefix` covers `resource` at a path boundary: generic/aiml covers
+# generic/aiml and generic/aiml/x, not generic/aimlx.
+- def:
+    name: prefix_covers
+    args: [[prefix, string], [resource, string]]
+    return: i32
+    body:
+      - if: { condition: { eq: [prefix, resource] }, then: [{ return: [1] }] }
+      - return: [{ call: [resource.starts_with, "${prefix}/"] }]
+
 - class:
     name: AccessControl
     members:
@@ -125,6 +180,9 @@
       - [default_role, string, "reader", { access: public }]
       # lifetime of a session token from POST /api/v1/sessions (auth.session_hours)
       - [session_hours, i32, 12, { access: public }]
+      # repo name → comma-separated prefixes ("" = generic/<name>,oci/<name>,
+      # exodus/<name>); doc/spec/permissions.md
+      - [repos, map<string:string>, null, { access: public }]
     methods:
       - def:
           name: auth_dir
@@ -224,6 +282,18 @@
                   - decl: [actions, string, { call: [kontor.auth.seq_csv, { call: [yaml.value, roles_node, ridx] }] }]
                   - call: [<.roles.put, rname, actions]
                   - set: [ridx, { +: [ridx, 1] }]
+            # repos: { <name>: [<prefix>, …] | <prefix> | {} }
+            - decl: [repos_node, ref<yaml_node>, { call: [yaml.get, root, "repos"] }]
+            - decl: [pcount, i32, { call: [yaml.size, repos_node] }]
+            - decl: [pidx, i32, 0]
+            - while:
+                condition: { lt: [pidx, pcount] }
+                body:
+                  - decl: [pname, string, { call: [yaml.key, repos_node, pidx] }]
+                  - decl: [prefixes, string, { call: [kontor.auth.repo_csv, { call: [yaml.value, repos_node, pidx] }] }]
+                  - decl: [repo_err, string, { call: [<.put_repo, pname, prefixes] }]
+                  - if: { condition: { gt: [repo_err.len, 0] }, then: [{ set: [<.config_error, repo_err] }] }
+                  - set: [pidx, { +: [pidx, 1] }]
             - call: [yaml.free, doc]
             - if:
                 condition: { gt: [<.config_error.len, 0] }
@@ -231,31 +301,321 @@
                   - return: [0]
             - return: [1]
 
-      # Does any of the comma-separated roles grant `action`?
+      # ── repos and scoped grants (doc/spec/permissions.md) ──────────────────
+      # A role entry is `<role>` (everywhere, as before) or `<role>@<scope>`;
+      # an action in a role definition is `<action>` or `<action>@<scope>`.
+      # A scope is a repo name or a prefix (`generic/aiml`, `oci`, …).  Scoped
+      # grants give read, write and delete only; admin and webhook_admin are
+      # global.
+
+      # Registers repo `name`; `prefixes_csv` "" means the default
+      # generic/<name>, oci/<name>, exodus/<name>.  Returns "" or an error.
+      - def:
+          name: put_repo
+          args: [[name, string], [prefixes_csv, string]]
+          return: string
+          body:
+            - if:
+                condition: { or: [{ eq: [{ call: [kontor.auth.valid_name, name] }, 0] }, { eq: [{ call: [kontor.auth.is_area, name] }, 1] }, { ge: [{ call: [name.index_of, "@"] }, 0] }] }
+                then:
+                  - return: ["invalid repo name '${name}'"]
+            - decl: [plist, list<string>, { call: [kontor.auth.csv_list, prefixes_csv] }]
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, plist.len] }
+                body:
+                  - decl: [one, string, { call: [plist.get, idx] }]
+                  - if:
+                      condition: { eq: [{ call: [kontor.auth.valid_prefix, one] }, 0] }
+                      then:
+                        - return: ["repo ${name}: '${one}' is not a prefix below generic/, oci/ or exodus/"]
+                  - set: [idx, { +: [idx, 1] }]
+            - call: [<.repos.put, name, prefixes_csv]
+            - return: [""]
+
+      # The prefixes a scope stands for.
+      - def:
+          name: scope_prefixes
+          args: [[scope, string]]
+          return: list<string>
+          body:
+            - decl: [out, list<string>]
+            - if: { condition: { eq: [scope.len, 0] }, then: [{ return: [out] }] }
+            - if:
+                condition: { eq: [{ call: [kontor.auth.valid_prefix, scope] }, 1] }
+                then:
+                  - call: [out.push, scope]
+                  - return: [out]
+            - decl: [csv, string, ""]
+            - if: { condition: { eq: [{ call: [<.repos.contains, scope] }, 1] }, then: [{ set: [csv, { call: [<.repos.get, scope] }] }] }
+            - if:
+                condition: { eq: [csv.len, 0] }
+                then:
+                  - call: [out.push, "generic/${scope}"]
+                  - call: [out.push, "oci/${scope}"]
+                  - call: [out.push, "exodus/${scope}"]
+                  - return: [out]
+            - return: [{ call: [kontor.auth.csv_list, csv] }]
+
+      # A scope is a prefix (generic/…, oci/…, exodus/… or the area alone) or
+      # a repo name (configured or not: an unconfigured name means the default
+      # prefixes).
+      - def:
+          name: valid_scope
+          args: [[scope, string]]
+          return: i32
+          body:
+            - if: { condition: { eq: [{ call: [kontor.auth.valid_prefix, scope] }, 1] }, then: [{ return: [1] }] }
+            - if:
+                condition: { or: [{ ge: [{ call: [scope.index_of, "/"] }, 0] }, { ge: [{ call: [scope.index_of, "@"] }, 0] }] }
+                then:
+                  - return: [0]
+            - return: [{ call: [kontor.auth.valid_name, scope] }]
+
+      # 1 when `scope` ("" = everywhere) covers `resource` ("generic/a/b.tar",
+      # "exodus/<name>", "oci/<repo>").
+      - def:
+          name: covers
+          args: [[scope, string], [resource, string]]
+          return: i32
+          body:
+            - if: { condition: { eq: [scope.len, 0] }, then: [{ return: [1] }] }
+            - decl: [plist, list<string>, { call: [<.scope_prefixes, scope] }]
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, plist.len] }
+                body:
+                  - if:
+                      condition: { eq: [{ call: [kontor.auth.prefix_covers, { call: [plist.get, idx] }, resource] }, 1] }
+                      then:
+                        - return: [1]
+                  - set: [idx, { +: [idx, 1] }]
+            - return: [0]
+
+      # The grants of `roles_csv`, each "<action>|<role scope>|<action scope>"
+      # (an empty scope is no restriction).  Scoped "*" becomes read, write,
+      # delete; scoped admin and webhook_admin are dropped.
+      - def:
+          name: grants
+          static_off: ["str_cmp"]
+          args: [[roles_csv, string]]
+          return: list<string>
+          body:
+            - decl: [out, list<string>]
+            - decl: [role_list, list<string>, { call: [kontor.auth.csv_list, roles_csv] }]
+            - decl: [ridx, i32, 0]
+            - while:
+                condition: { lt: [ridx, role_list.len] }
+                body:
+                  - decl: [entry, string, { call: [role_list.get, ridx] }]
+                  - decl: [role, string, entry]
+                  - decl: [role_scope, string, ""]
+                  - decl: [at_pos, i32, { call: [entry.index_of, "@"] }]
+                  - if:
+                      condition: { ge: [at_pos, 0] }
+                      then:
+                        - set: [role, { call: [entry.substr, 0, at_pos] }]
+                        - set: [role_scope, { call: [entry.substr, { +: [at_pos, 1] }] }]
+                  - if:
+                      condition: { eq: [{ call: [<.roles.contains, role] }, 1] }
+                      then:
+                        - decl: [acts, list<string>, { call: [kontor.auth.csv_list, { call: [<.roles.get, role] }] }]
+                        - decl: [aidx, i32, 0]
+                        - while:
+                            condition: { lt: [aidx, acts.len] }
+                            body:
+                              - decl: [act_entry, string, { call: [acts.get, aidx] }]
+                              - decl: [act, string, act_entry]
+                              - decl: [act_scope, string, ""]
+                              - decl: [act_at, i32, { call: [act_entry.index_of, "@"] }]
+                              - if:
+                                  condition: { ge: [act_at, 0] }
+                                  then:
+                                    - set: [act, { call: [act_entry.substr, 0, act_at] }]
+                                    - set: [act_scope, { call: [act_entry.substr, { +: [act_at, 1] }] }]
+                              - decl: [scoped, i32, 0]
+                              - if: { condition: { or: [{ gt: [role_scope.len, 0] }, { gt: [act_scope.len, 0] }] }, then: [{ set: [scoped, 1] }] }
+                              - if:
+                                  condition: { eq: [scoped, 0] }
+                                  then:
+                                    - call: [out.push, "${act}||"]
+                                  else:
+                                    - if:
+                                        condition: { eq: [act, "*"] }
+                                        then:
+                                          - call: [out.push, "read|${role_scope}|${act_scope}"]
+                                          - call: [out.push, "write|${role_scope}|${act_scope}"]
+                                          - call: [out.push, "delete|${role_scope}|${act_scope}"]
+                                        else:
+                                          - if:
+                                              condition: { and: [{ neq: [act, "admin"] }, { neq: [act, "webhook_admin"] }] }
+                                              then:
+                                                - call: [out.push, "${act}|${role_scope}|${act_scope}"]
+                              - set: [aidx, { +: [aidx, 1] }]
+                  - set: [ridx, { +: [ridx, 1] }]
+            - return: [out]
+
+      # Does any of the comma-separated roles grant `action` everywhere?
+      # (Scoped grants do not count: this is the check for global endpoints.)
       - def:
           name: allows
           args: [[roles_csv, string], [action, string]]
           return: i32
           body:
-            - decl: [role_list, list<string>, { call: [kontor.auth.csv_list, roles_csv] }]
+            - decl: [glist, list<string>, { call: [<.grants, roles_csv] }]
             - decl: [idx, i32, 0]
             - while:
-                condition: { lt: [idx, role_list.len] }
+                condition: { lt: [idx, glist.len] }
                 body:
-                  - decl: [role, string, { call: [role_list.get, idx] }]
+                  - decl: [parts, list<string>, { call: [kontor.auth.grant_parts, { call: [glist.get, idx] }] }]
+                  - decl: [act, string, { call: [parts.get, 0] }]
+                  - decl: [scope_a, string, { call: [parts.get, 1] }]
+                  - decl: [scope_b, string, { call: [parts.get, 2] }]
                   - if:
-                      condition: { eq: [{ call: [<.roles.contains, role] }, 1] }
+                      condition: { and: [{ eq: [scope_a.len, 0] }, { eq: [scope_b.len, 0] }, { or: [{ eq: [act, "*"] }, { eq: [act, action] }] }] }
                       then:
-                        - decl: [granted, string, { call: [<.roles.get, role] }]
-                        - decl: [acts, list<string>, { call: [kontor.auth.csv_list, granted] }]
+                        - return: [1]
+                  - set: [idx, { +: [idx, 1] }]
+            - return: [0]
+
+      # Does any role grant `action` on `resource` ("" = the global check)?
+      - def:
+          name: allows_on
+          args: [[roles_csv, string], [action, string], [resource, string]]
+          return: i32
+          body:
+            - if: { condition: { eq: [resource.len, 0] }, then: [{ return: [{ call: [<.allows, roles_csv, action] }] }] }
+            - decl: [glist, list<string>, { call: [<.grants, roles_csv] }]
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, glist.len] }
+                body:
+                  - decl: [parts, list<string>, { call: [kontor.auth.grant_parts, { call: [glist.get, idx] }] }]
+                  - decl: [act, string, { call: [parts.get, 0] }]
+                  - decl: [scope_a, string, { call: [parts.get, 1] }]
+                  - decl: [scope_b, string, { call: [parts.get, 2] }]
+                  - if:
+                      condition: { or: [{ eq: [act, "*"] }, { eq: [act, action] }] }
+                      then:
                         - if:
-                            condition: { or: [{ eq: [{ call: [acts.contains, "*"] }, 1] }, { eq: [{ call: [acts.contains, action] }, 1] }] }
+                            condition: { and: [{ eq: [{ call: [<.covers, scope_a, resource] }, 1] }, { eq: [{ call: [<.covers, scope_b, resource] }, 1] }] }
                             then:
                               - return: [1]
                   - set: [idx, { +: [idx, 1] }]
             - return: [0]
 
-      # Every role named in `roles_csv` exists.
+      # The prefixes below `area` ("generic", "oci", "exodus") on which the
+      # roles grant `action` through a scoped grant.  A listing shows what
+      # lies below them.
+      - def:
+          name: scoped_prefixes
+          args: [[roles_csv, string], [action, string], [area, string]]
+          return: list<string>
+          body:
+            - decl: [out, list<string>]
+            - decl: [glist, list<string>, { call: [<.grants, roles_csv] }]
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, glist.len] }
+                body:
+                  - decl: [parts, list<string>, { call: [kontor.auth.grant_parts, { call: [glist.get, idx] }] }]
+                  - decl: [act, string, { call: [parts.get, 0] }]
+                  - decl: [scope_a, string, { call: [parts.get, 1] }]
+                  - decl: [scope_b, string, { call: [parts.get, 2] }]
+                  - if:
+                      condition: { and: [{ eq: [act, action] }, { or: [{ gt: [scope_a.len, 0] }, { gt: [scope_b.len, 0] }] }] }
+                      then:
+                        - decl: [cands, list<string>, { call: [<.scope_prefixes, scope_a] }]
+                        - decl: [more, list<string>, { call: [<.scope_prefixes, scope_b] }]
+                        - decl: [midx, i32, 0]
+                        - while:
+                            condition: { lt: [midx, more.len] }
+                            body:
+                              - call: [cands.push, { call: [more.get, midx] }]
+                              - set: [midx, { +: [midx, 1] }]
+                        - decl: [cidx, i32, 0]
+                        - while:
+                            condition: { lt: [cidx, cands.len] }
+                            body:
+                              - decl: [cand, string, { call: [cands.get, cidx] }]
+                              - if:
+                                  condition: { and: [{ eq: [{ call: [kontor.auth.prefix_covers, area, cand] }, 1] }, { eq: [{ call: [<.covers, scope_a, cand] }, 1] }, { eq: [{ call: [<.covers, scope_b, cand] }, 1] }, { eq: [{ call: [out.contains, cand] }, 0] }] }
+                                  then:
+                                    - call: [out.push, cand]
+                              - set: [cidx, { +: [cidx, 1] }]
+                  - set: [idx, { +: [idx, 1] }]
+            - return: [out]
+
+      # What a listing of generic `resource` may show: "" when the roles read
+      # all of it, else the comma-separated generic paths (without
+      # "generic/") of the scoped read grants below or above it.
+      - def:
+          name: generic_visible
+          args: [[roles_csv, string], [resource, string]]
+          return: string
+          body:
+            - decl: [out, string, ""]
+            - if: { condition: { eq: [{ call: [<.allows_on, roles_csv, "read", resource] }, 1] }, then: [{ return: [out] }] }
+            - decl: [mine, list<string>, { call: [<.scoped_prefixes, roles_csv, "read", "generic"] }]
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, mine.len] }
+                body:
+                  - decl: [one, string, { call: [mine.get, idx] }]
+                  - if:
+                      condition: { or: [{ eq: [{ call: [kontor.auth.prefix_covers, resource, one] }, 1] }, { eq: [{ call: [kontor.auth.prefix_covers, one, resource] }, 1] }] }
+                      then:
+                        - if: { condition: { gt: [out.len, 0] }, then: [{ set: [out, "${out},"] }] }
+                        - set: [out, "${out}${{ call: [one.substr, 8] }}"]
+                  - set: [idx, { +: [idx, 1] }]
+            - return: [out]
+
+      # Scoped grants as JSON strings "<action>@<scope>" (whoami).
+      - def:
+          name: scoped_json
+          args: [[roles_csv, string]]
+          return: string
+          body:
+            - decl: [out, list<string>]
+            - decl: [glist, list<string>, { call: [<.grants, roles_csv] }]
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, glist.len] }
+                body:
+                  - decl: [parts, list<string>, { call: [kontor.auth.grant_parts, { call: [glist.get, idx] }] }]
+                  - decl: [act, string, { call: [parts.get, 0] }]
+                  - decl: [scope_a, string, { call: [parts.get, 1] }]
+                  - decl: [scope_b, string, { call: [parts.get, 2] }]
+                  - decl: [scope, string, scope_a]
+                  - if: { condition: { eq: [scope.len, 0] }, then: [{ set: [scope, scope_b] }] }
+                  - if: { condition: { and: [{ gt: [scope_a.len, 0] }, { gt: [scope_b.len, 0] }, { neq: [scope_a, scope_b] }] }, then: [{ set: [scope, "${scope_a}&${scope_b}"] }] }
+                  - if:
+                      condition: { gt: [scope.len, 0] }
+                      then:
+                        - decl: [one, string, "${act}@${scope}"]
+                        - if: { condition: { eq: [{ call: [out.contains, one] }, 0] }, then: [{ call: [out.push, one] }] }
+                  - set: [idx, { +: [idx, 1] }]
+            - return: [{ call: [kontor.text.json_list, out] }]
+
+      # Repos as JSON: [{"name","prefixes":[…]}] (prefixes resolved).
+      - def:
+          name: repos_json
+          return: string
+          body:
+            - decl: [names, list<string>, { call: [<.repos.keys] }]
+            - call: [names.sort]
+            - decl: [out, string, ""]
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, names.len] }
+                body:
+                  - decl: [name, string, { call: [names.get, idx] }]
+                  - if: { condition: { gt: [out.len, 0] }, then: [{ set: [out, "${out},"] }] }
+                  - set: [out, "${out}{\"name\":${{ call: [kontor.text.json_str, name] }},\"prefixes\":${{ call: [kontor.text.json_list, { call: [<.scope_prefixes, name] }] }}}"]
+                  - set: [idx, { +: [idx, 1] }]
+            - return: ["[${out}]"]
+
+      # Every role named in `roles_csv` exists, and every `@scope` is valid.
       - def:
           name: known_roles
           args: [[roles_csv, string]]
@@ -270,15 +630,26 @@
             - while:
                 condition: { lt: [idx, role_list.len] }
                 body:
+                  - decl: [entry, string, { call: [role_list.get, idx] }]
+                  - decl: [role, string, entry]
+                  - decl: [at_pos, i32, { call: [entry.index_of, "@"] }]
                   - if:
-                      condition: { eq: [{ call: [<.roles.contains, { call: [role_list.get, idx] }] }, 0] }
+                      condition: { ge: [at_pos, 0] }
+                      then:
+                        - set: [role, { call: [entry.substr, 0, at_pos] }]
+                        - if:
+                            condition: { eq: [{ call: [<.valid_scope, { call: [entry.substr, { +: [at_pos, 1] }] }] }, 0] }
+                            then:
+                              - return: [0]
+                  - if:
+                      condition: { eq: [{ call: [<.roles.contains, role] }, 0] }
                       then:
                         - return: [0]
                   - set: [idx, { +: [idx, 1] }]
             - return: [1]
 
-      # Every action granted by `wanted` is also granted by `held` — a caller may
-      # only hand out what it has.
+      # Every grant of `wanted` is also granted by `held` — a caller may only
+      # hand out what it has (a scoped grant: on every prefix it covers).
       - def:
           name: roles_within
           args: [[wanted, string], [held, string]]
@@ -288,24 +659,40 @@
                 condition: { eq: [{ call: [<.allows, held, "admin"] }, 1] }
                 then:
                   - return: [1]
-            - decl: [want_list, list<string>, { call: [kontor.auth.csv_list, wanted] }]
-            - decl: [widx, i32, 0]
+            - decl: [glist, list<string>, { call: [<.grants, wanted] }]
+            - decl: [idx, i32, 0]
             - while:
-                condition: { lt: [widx, want_list.len] }
+                condition: { lt: [idx, glist.len] }
                 body:
-                  - decl: [granted, string, { call: [<.roles.get, { call: [want_list.get, widx] }] }]
-                  - decl: [acts, list<string>, { call: [kontor.auth.csv_list, granted] }]
-                  - decl: [aidx, i32, 0]
-                  - while:
-                      condition: { lt: [aidx, acts.len] }
-                      body:
-                        - decl: [act, string, { call: [acts.get, aidx] }]
-                        - if:
-                            condition: { or: [{ eq: [act, "*"] }, { eq: [{ call: [<.allows, held, act] }, 0] }] }
-                            then:
-                              - return: [0]
-                        - set: [aidx, { +: [aidx, 1] }]
-                  - set: [widx, { +: [widx, 1] }]
+                  - decl: [parts, list<string>, { call: [kontor.auth.grant_parts, { call: [glist.get, idx] }] }]
+                  - decl: [act, string, { call: [parts.get, 0] }]
+                  - decl: [scope_a, string, { call: [parts.get, 1] }]
+                  - decl: [scope_b, string, { call: [parts.get, 2] }]
+                  - if: { condition: { eq: [act, "*"] }, then: [{ return: [0] }] }
+                  - if:
+                      condition: { and: [{ eq: [scope_a.len, 0] }, { eq: [scope_b.len, 0] }] }
+                      then:
+                        - if: { condition: { eq: [{ call: [<.allows, held, act] }, 0] }, then: [{ return: [0] }] }
+                      else:
+                        - decl: [cands, list<string>, { call: [<.scope_prefixes, scope_a] }]
+                        - decl: [more, list<string>, { call: [<.scope_prefixes, scope_b] }]
+                        - decl: [midx, i32, 0]
+                        - while:
+                            condition: { lt: [midx, more.len] }
+                            body:
+                              - call: [cands.push, { call: [more.get, midx] }]
+                              - set: [midx, { +: [midx, 1] }]
+                        - decl: [cidx, i32, 0]
+                        - while:
+                            condition: { lt: [cidx, cands.len] }
+                            body:
+                              - decl: [cand, string, { call: [cands.get, cidx] }]
+                              - if:
+                                  condition: { and: [{ eq: [{ call: [<.covers, scope_a, cand] }, 1] }, { eq: [{ call: [<.covers, scope_b, cand] }, 1] }, { eq: [{ call: [<.allows_on, held, act, cand] }, 0] }] }
+                                  then:
+                                    - return: [0]
+                              - set: [cidx, { +: [cidx, 1] }]
+                  - set: [idx, { +: [idx, 1] }]
             - return: [1]
 
       - def:
@@ -316,7 +703,7 @@
             - set: [who.kind, "anonymous"]
             - set: [who.name, "anonymous"]
             - if:
-                condition: { and: [{ neq: [<.anonymous_role, "none"] }, { eq: [{ call: [<.roles.contains, <.anonymous_role] }, 1] }] }
+                condition: { and: [{ neq: [<.anonymous_role, "none"] }, { eq: [{ call: [<.known_roles, <.anonymous_role] }, 1] }] }
                 then:
                   - set: [who.valid, 1]
                   - set: [who.roles, <.anonymous_role]

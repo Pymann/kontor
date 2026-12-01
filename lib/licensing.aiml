@@ -188,7 +188,7 @@
                   - if: { condition: { eq: [why.len, 0] }, then: [{ return: [1] }] }
                   - call: [<.refuse, xch, 403, why, "the license ${who.name} does not allow downloading ${product} (${why})"]
                   - return: [0]
-            - if: { condition: { call: [acl.allows, who.roles, "write"] }, then: [{ return: [1] }] }
+            - if: { condition: { call: [acl.allows_on, who.roles, "write", item] }, then: [{ return: [1] }] }
             - decl: [status, i32, 403]
             - if:
                 condition: { neq: [who.kind, "user"] }

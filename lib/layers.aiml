@@ -1,0 +1,78 @@
+# kontor.layers — the stages of one cosmos run (GET /api/v1/layers/<pipeline>/<run>,
+# contract §3): the run-layers manifest read from the CAS as JSON.
+
+- namespace: kontor.layers
+
+- import: "text.aiml"
+- import: "store.aiml"
+- import: "oci.aiml"
+
+# Media type of a cosmos run-layers artifact (contract §3).
+- def:
+    name: run_layers_type
+    return: string
+    body:
+      - return: ["application/vnd.cosmos.run-layers.v1+json"]
+
+# The run as JSON, or "!<artifactType>" when the manifest at `digest` is no
+# cosmos run-layers artifact.
+- def:
+    name: run_json
+    args: [[data_dir, string], [digest, string], [pipeline, string], [run_id, string]]
+    return: string
+    body:
+      - decl: [hex, string, { call: [kontor.oci.digest_hex, digest] }]
+      - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse_file, { call: [kontor.store.blob_path, data_dir, hex] }] }]
+      - decl: [root, ptr<yaml_node>, { call: [yaml.root, doc] }]
+      - decl: [artifact, string, { call: [yaml.scalar, { call: [yaml.get, root, "artifactType"] }] }]
+      - decl: [layers, ref<yaml_node>, { call: [yaml.get, root, "layers"] }]
+      - decl: [count, i32, { call: [yaml.size, layers] }]
+      - decl: [stages, string, ""]
+      - decl: [total, i64, 0]
+      - decl: [idx, i32, 0]
+      - while:
+          condition: { lt: [idx, count] }
+          body:
+            - decl: [layer, ref<yaml_node>, { call: [yaml.item, layers, idx] }]
+            - decl: [notes, ref<yaml_node>, { call: [yaml.get, layer, "annotations"] }]
+            - decl: [ldigest, string, { call: [yaml.scalar, { call: [yaml.get, layer, "digest"] }] }]
+            - decl: [lsize, i64, { call: [yaml.scalar, { call: [yaml.get, layer, "size"] }] }]
+            - decl: [lmedia, string, { call: [yaml.scalar, { call: [yaml.get, layer, "mediaType"] }] }]
+            - decl: [stage, string, { call: [yaml.scalar, { call: [yaml.get, notes, "cosmos.stage"] }] }]
+            - decl: [bindings, string, { call: [yaml.scalar, { call: [yaml.get, notes, "cosmos.bindings"] }] }]
+            - decl: [reuse, string, { call: [yaml.scalar, { call: [yaml.get, notes, "cosmos.reuse"] }] }]
+            - decl: [step_key, string, { call: [yaml.scalar, { call: [yaml.get, notes, "cosmos.step_key"] }] }]
+            - decl: [agent, string, { call: [yaml.scalar, { call: [yaml.get, notes, "cosmos.agent"] }] }]
+            - set: [total, { +: [total, lsize] }]
+            - if:
+                condition: { gt: [stages.len, 0] }
+                then:
+                  - set: [stages, "${stages},"]
+            - set: [stages, "${stages}{\"index\":${idx},\"stage\":${{ call: [kontor.text.json_str, stage] }},\"bindings\":${{ call: [kontor.text.json_str, bindings] }},\"reuse\":${{ call: [kontor.text.json_str, reuse] }},\"step_key\":${{ call: [kontor.text.json_str, step_key] }},\"agent\":${{ call: [kontor.text.json_str, agent] }},\"digest\":${{ call: [kontor.text.json_str, ldigest] }},\"size\":${lsize},\"media_type\":${{ call: [kontor.text.json_str, lmedia] }}}"]
+            - set: [idx, { +: [idx, 1] }]
+      - call: [yaml.free, doc]
+      - if:
+          condition: { neq: [artifact, { call: [kontor.layers.run_layers_type] }] }
+          then:
+            - return: ["!${artifact}"]
+      - return: ["{\"pipeline\":${{ call: [kontor.text.json_str, pipeline] }},\"run_id\":${{ call: [kontor.text.json_str, run_id] }},\"digest\":\"${digest}\",\"total_size\":${total},\"stages\":[${stages}]}"]
+
+# The runs of one pipeline (the tags of its repository below `repo_dir`) as a
+# JSON array of {"run_id","digest"}.
+- def:
+    name: runs_json
+    args: [[repo_dir, string]]
+    return: string
+    body:
+      - decl: [tags, list<string>, { call: [kontor.store.list_files, "${repo_dir}/tags"] }]
+      - decl: [out, string, ""]
+      - decl: [idx, i32, 0]
+      - while:
+          condition: { lt: [idx, tags.len] }
+          body:
+            - decl: [run_id, string, { call: [tags.get, idx] }]
+            - decl: [digest, string, { call: [kontor.store.read_text, "${repo_dir}/tags/${run_id}"] }]
+            - if: { condition: { gt: [out.len, 0] }, then: [{ set: [out, "${out},"] }] }
+            - set: [out, "${out}{\"run_id\":${{ call: [kontor.text.json_str, run_id] }},\"digest\":\"${digest}\"}"]
+            - set: [idx, { +: [idx, 1] }]
+      - return: ["[${out}]"]

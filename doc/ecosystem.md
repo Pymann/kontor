@@ -125,6 +125,10 @@ Authorization is by **roles**, each a list of allowed actions (cosmos spec
 100 F100-11).  Groups from LDAP / SAML attributes map to roles in config
 (kontor: `auth.group_roles`; cosmos: `grant: { group: … }`).  For a group
 value that is a DN, its first RDN value counts too (`cn=devs,…` → `devs`).
+kontor also scopes roles to **repos** (names for prefixes of any repository
+type) and path prefixes: `writer@aiml`, `reader@generic/releases/x`, groups
+such as `team-aiml: [read, write@aiml]` — see kontor's
+`doc/spec/permissions.md`.  A role without a scope counts everywhere.
 
 Both use the aiml identity builtins (aiml spec/67) and the same rules: local
 accounts are asked first (break-glass admin), user input is escaped before it

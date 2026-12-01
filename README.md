@@ -134,7 +134,7 @@ exists under `/api/v1/…`; `/generic/…` and `/exodus/…` have `/api/v1/` ali
 | GET | `/api/v1/impact?project=<name>&version=<v>` | read | Rebuild plan for a new project version. |
 | GET | `/api/v1/impact?apt=<pkg>&version=<v>` | read | Rebuild plan for a system package version. |
 | GET | `/api/v1/health` | – | |
-| GET | `/api/v1/whoami` | – | `{name, kind (anonymous/user/token), roles}` |
+| GET | `/api/v1/whoami` | – | `{name, kind (anonymous/user/token), roles, rights, scoped}` — `scoped`: grants limited to a repo or prefix, e.g. `["write@aiml"]` |
 | GET | `/api/v1/transfers` | read | Is an upload or download running right now? `{active, uploads, downloads, transfers[], completed, last_activity_ms}`, see [doc/spec/transfers.md](doc/spec/transfers.md). |
 | POST | `/api/v1/tokens` | authenticated | `{label, roles[], owner?}` → `{id, owner, roles, token}`; the secret is shown once. Tokens cannot carry rights their creator lacks; another `owner` needs admin. |
 | GET | `/api/v1/tokens` | authenticated | Own tokens (admin: all), never secrets. |
@@ -159,7 +159,7 @@ exists under `/api/v1/…`; `/generic/…` and `/exodus/…` have `/api/v1/` ali
 | POST | `/api/v1/retention/run` | admin | Run it now; `GET /api/v1/retention/runs` is the log. |
 | GET/PUT/DELETE | `/api/v1/protected?repo=&name=&version=` | admin | Objects retention never deletes. |
 | DELETE | `/exodus/<name>/<version>` | delete | Delete a version (leaves a tombstone; newest, dependencies and protected ones are kept). |
-| GET/PUT | `/api/v1/settings` | admin | Anonymous role, public URL, session hours, custom roles; overrides `kontor.yaml`. |
+| GET/PUT | `/api/v1/settings` | admin | Anonymous role, public URL, session hours, custom roles (groups), repos; overrides `kontor.yaml`. |
 | POST/GET | `/api/v1/licenses` | admin | Create `{customer, plan: trial\|annual, products[], days?, lease_days?, max_machines?}` → license + key (shown once) / list. See [Licenses](#licenses). |
 | GET | `/api/v1/licenses/<id>` | admin | One license with `state`, `days_left`, `machines`. |
 | POST | `/api/v1/licenses/<id>/extend`, `/revoke` | admin | `{days}` longer / no new leases. |
@@ -171,8 +171,16 @@ exists under `/api/v1/…`; `/generic/…` and `/exodus/…` have `/api/v1/` ali
 - **Roles** are lists of actions: `read`, `write`, `delete`, `admin`,
   `webhook_admin` (`*` = all). Built in: `reader` (read), `writer`
   (read, write), `maintainer` (read, write, delete), `admin` (*).
+- **Repos and groups** ([doc/spec/permissions.md](doc/spec/permissions.md)):
+  a role entry `writer@aiml` grants `writer` only in repo `aiml`; a repo is a
+  name for prefixes of any type (`aiml: {}` = `generic/aiml`, `oci/aiml`,
+  `exodus/aiml`), a prefix works too (`reader@generic/releases/x`).  Groups
+  are roles with scoped actions (`team-aiml: [read, write@aiml]`).  Entries
+  without `@` count everywhere, as before; `admin` and `webhook_admin` are
+  always global.
 - **Anonymous** requests get the role `reader` unless configured otherwise
-  (`auth.anonymous: none` disables anonymous access).
+  (`auth.anonymous: none` disables anonymous access, `reader@public` limits
+  it to one repo).
 - **Local users** — passwords as PBKDF2-HMAC-SHA256 (100 000 iterations,
   random salt), compared in constant time; at least 8 characters.
 - **API tokens** — 256-bit random hex secrets; only their sha256 is stored;
@@ -220,9 +228,13 @@ auth:
   # group_roles: { devs: writer }        # directory/IdP group → role
   # ldap: { url: "ldap://dir:389", user_dn: "uid={user},ou=people,dc=example,dc=org", group_attr: memberOf }
   # saml: { idp_sso_url: …, idp_cert_file: …, sp_entity_id: …, acs_url: …, idp_entity_id: …, group_attr: groups }
-  roles:                                 # added to / overriding the built-ins
-    ci: [read, write]
-    hooks: [read, webhook_admin]
+roles:                                   # added to / overriding the built-ins (groups)
+  ci: [read, write]
+  hooks: [read, webhook_admin]
+  team-aiml: [read, write@aiml, delete@aiml]   # doc/spec/permissions.md
+repos:                                   # names for prefixes of any type
+  aiml: {}                               # generic/aiml, oci/aiml, exodus/aiml
+  kunde-x: [generic/releases/x, oci/kunde/x]
 ```
 
 ### Licenses
@@ -429,7 +441,8 @@ leaves a half-written record; restarting kontor resumes queued deliveries.
 | `lib/api.aiml` | `kontor.api.RepositoryApi` — the endpoints |
 | `lib/graph.aiml` | `kontor.graph.DependencyGraph` — graph snapshot, rebuild planning |
 | `lib/exchange.aiml` | `kontor.http.Exchange` — request/response helpers, JSON errors |
-| `lib/auth.aiml` | `kontor.auth.AccessControl` — roles, users, tokens, authentication |
+| `lib/auth.aiml` | `kontor.auth.AccessControl` — roles, repos, scoped grants, users, tokens, authentication |
+| `lib/layers.aiml` | cosmos run-layers manifests as JSON (`/api/v1/layers`) |
 | `lib/identity.aiml` | `kontor.identity.IdentitySources` — LDAP and SAML on the aiml identity builtins |
 | `lib/oci.aiml` | `kontor.oci.Registry` — OCI Distribution v1.1 |
 | `lib/hooks.aiml` | `kontor.hooks.WebhookHub` — subscriptions, queue, signed delivery |
@@ -456,7 +469,9 @@ of an OCI layout (`tests/fixtures/oci/make_layout.py`), a cosmos run-layers
 artifact read back via `/v2/` and `/api/v1/layers`, and webhooks against
 signature-verifying receivers (one fails twice, then accepts).
 `tests/transfers.sh` checks `GET /api/v1/transfers` with rate-limited uploads
-and downloads.
+and downloads.  `tests/permissions.sh` checks rights per repo and group
+(doc/spec/permissions.md) over generic, exodus and OCI, filtered listings,
+token limits and settings.
 
 ## aiml requirements
 
