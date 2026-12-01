@@ -424,6 +424,7 @@ data/
   oci/uploads/<uuid>, <uuid>.repo        open upload sessions
   auth/users/<name>                      {roles, salted PBKDF2 hash, source}
   auth/tokens/<sha256(secret)>           {id, owner, label, roles, created_ms}
+  config/settings.yaml                   UI/API settings: anonymous, roles (groups), repos
   hooks/subs/<id>                        {url, secret, events}
   hooks/queue/<delivery>                 due deliveries (attempt, next_ms)
   hooks/log/<id>/<delivery>[.body]       delivery log and the signed payload
@@ -432,6 +433,8 @@ data/
 
 Everything is plain files written via temp file + rename, so a crash never
 leaves a half-written record; restarting kontor resumes queued deliveries.
+Which endpoint reads or writes which file, and the main data flows, as
+Mermaid diagrams: [doc/storage.md](doc/storage.md).
 
 ## Layout
 
