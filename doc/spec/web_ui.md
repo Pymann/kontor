@@ -294,10 +294,27 @@ an aiml program, `ui/kontor_ui.aiml`, drawn with aiml's UI widgets
   ordentliche Farb- und Layoutsprache bringen"): the dark palette of cosmos
   (background `#0A0D14`, panels `#111824` with a `#243043` border, text
   `#DFE6EF`, captions `#8796A8`, accent `#E8C060`; green, red and yellow as
-  in cosmos' run states). A header with the tabs (active one underlined in
-  the accent) and the account on the right; a footer with the last message
-  and the transfer state; pages made of panels with an upper-case caption,
-  lists as tables with column captions and a rule between rows.
+  in cosmos' run states). A sidebar on the left (FW-87) and a top bar with
+  the breadcrumb; a footer with the last message and the transfer state;
+  pages made of panels with an upper-case caption, lists as tables with
+  column captions and a rule between rows.
+- **FW-87** **Layout like an artifact repository browser** (owner,
+  2026-11-29: kontor modelled on JFrog's layout and interaction, no logos
+  or brand styling). A 200 px sidebar: "Artifacts", then under
+  ADMINISTRATION "Users", "Retention", "Settings",
+  the account and "Sign out" at its foot; the active entry has an accent
+  bar. A top bar names where one is ("Artifacts / exodus / cosmos",
+  "Administration / Users"). The Artifacts page keeps the four key figures
+  on top; below, a repository tree on the left (320 px) and the detail of
+  the picked node on the right. The tree's roots are the repositories
+  (exodus with its project count, generic with its file count); an exodus
+  project opens into its versions (newest marked), a generic folder into
+  its folders and files. A triangle opens and closes a node, a click on a
+  row picks it. The detail shows a project's install command and its
+  version table, or a generic folder's listing; picking a version in the
+  tree or the table marks its row and puts that version into the install
+  command. Same layout in cosmos (doc/spec/107 of cosmos), so both tools
+  read alike.
 - **FW-85** Layout is drawn, not flowed: the view draws with
   `ui.draw_rect`/`ui.draw_text` at window pixels and tests its own clicks;
   only the text fields are aiml widgets, each in a grid cell of its own.

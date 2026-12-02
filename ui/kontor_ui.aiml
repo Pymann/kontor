@@ -7,153 +7,8 @@
 # (FW-81), so tests/ui_logic.aiml drives them natively against a real
 # kontor without a browser (FW-102).
 
-- import: "../lib/text.aiml"
+- import: "ui_api.aiml"
 
-# ── JSON helpers (JSON is YAML, aiml spec/60) ─────────────────────────────
-
-# The scalar at `key` of the document `text`'s root mapping ("" if absent).
-- def:
-    name: ui_json_field
-    args: [[text, string], [key, string]]
-    return: string
-    body:
-      - if: { condition: { eq: [text.len, 0] }, then: [{ return: [""] }] }
-      - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse, text] }]
-      - decl: [root, ptr<yaml_node>, { call: [yaml.root, doc] }]
-      - decl: [found, string, { call: [yaml.scalar, { call: [yaml.get, root, key] }] }]
-      - call: [yaml.free, doc]
-      - if: { condition: { eq: [found, null] }, then: [{ return: [""] }] }
-      - return: [found]
-
-# The keys of a mapping, ", "-separated ("" when none).
-- def:
-    name: ui_keys_csv
-    args: [[node, ptr<yaml_node>]]
-    return: string
-    body:
-      - decl: [out, string, ""]
-      - decl: [count, i32, { call: [yaml.size, node] }]
-      - decl: [idx, i32, 0]
-      - while:
-          condition: { lt: [idx, count] }
-          body:
-            - if: { condition: { gt: [out.len, 0] }, then: [{ set: [out, "${out}, "] }] }
-            - set: [out, "${out}${{ call: [yaml.key, node, idx] }}"]
-            - set: [idx, { +: [idx, 1] }]
-      - return: [out]
-
-# "1.5 MiB" — sizes in base 1024 (FW-35).
-- def:
-    name: ui_bytes
-    args: [[count, i64]]
-    return: string
-    body:
-      - if: { condition: { lt: [count, 1024] }, then: [{ return: ["${count} B"] }] }
-      - decl: [units, list<string>, ["KiB", "MiB", "GiB", "TiB"]]
-      - decl: [value, f64, count]
-      - decl: [unit_idx, i32, -1]
-      - while:
-          condition: { and: [{ ge: [value, 1024.0] }, { lt: [unit_idx, 3] }] }
-          body:
-            - set: [value, { /: [value, 1024.0] }]
-            - set: [unit_idx, { +: [unit_idx, 1] }]
-      - decl: [tenths, i64, { "*": [value, 10.0] }]
-      - decl: [whole, i64, { /: [tenths, 10] }]
-      - decl: [frac, i64, { -: [tenths, { "*": [whole, 10] }] }]
-      - return: ["${whole}.${frac} ${{ call: [units.get, unit_idx] }}"]
-
-# ── HTTP and the session ──────────────────────────────────────────────────
-
-- class:
-    name: UiApi
-    members:
-      # "" in the browser (same origin); "http://127.0.0.1:<port>" natively.
-      - [base, string, "", { access: public }]
-      - [token, string, "", { access: public }]
-      - [token_id, string, "", { access: public }]
-      - [status, i32, 0, { access: public }]
-    methods:
-      - def:
-          name: headers
-          return: string
-          body:
-            - decl: [lines, string, "Content-Type: application/json"]
-            - if:
-                condition: { gt: [<.token.len, 0] }
-                then:
-                  - set: [lines, "${lines}\nAuthorization: Bearer ${<.token}"]
-            - return: [lines]
-
-      # One request; the body whatever the status, `status` set (0: no answer).
-      - def:
-          name: call
-          args: [[method, string], [path, string], [body, string]]
-          return: string
-          body:
-            - decl: [answer, string, { call: [http.fetch, method, "${<.base}${path}", { call: [<.headers] }, body] }]
-            - set: [<.status, { call: [http.fetch_status] }]
-            - if: { condition: { eq: [answer, null] }, then: [{ return: [""] }] }
-            - return: [answer]
-
-      - def:
-          name: remember
-          args: [[ident, string], [secret, string]]
-          body:
-            - set: [<.token_id, ident]
-            - set: [<.token, secret]
-            - call: [storage.session_set, "kontor.session", "${ident}:${secret}"]
-
-      # FW-20: a session from user and password.  1 when signed in.
-      - def:
-          name: login
-          args: [[user, string], [password, string]]
-          return: i32
-          body:
-            - decl: [basic, string, { call: [base64.encode, "${user}:${password}"] }]
-            - decl: [answer, string, { call: [http.fetch, "POST", "${<.base}/api/v1/sessions", "Authorization: Basic ${basic}", ""] }]
-            - set: [<.status, { call: [http.fetch_status] }]
-            - if: { condition: { neq: [<.status, 201] }, then: [{ return: [0] }] }
-            - call: [<.remember, { call: [ui_json_field, answer, "id"] }, { call: [ui_json_field, answer, "token"] }]
-            - return: [1]
-
-      # FW-21/FW-22: a session the SSO handed over in the fragment
-      # (#token=<id>:<secret>; storage.hash gives it without the "#"), else
-      # the one this tab kept.  1 when found.
-      - def:
-          name: restore
-          return: i32
-          body:
-            - decl: [frag, string, { call: [storage.hash] }]
-            - decl: [kept, string, ""]
-            - if:
-                condition: { eq: [{ call: [frag.starts_with, "token="] }, 1] }
-                then:
-                  - set: [kept, { call: [frag.substr, 6] }]
-                  - call: [storage.set_hash, ""]
-                else:
-                  - set: [kept, { call: [storage.session_get, "kontor.session"] }]
-            - if: { condition: { eq: [kept, null] }, then: [{ return: [0] }] }
-            - decl: [colon, i32, { call: [kept.index_of, ":"] }]
-            - if: { condition: { le: [colon, 0] }, then: [{ return: [0] }] }
-            - call: [<.remember, { call: [kept.substr, 0, colon] }, { call: [kept.substr, { +: [colon, 1] }] }]
-            - return: [1]
-
-      # FW-23: revoke the session token, then forget it.
-      - def:
-          name: logout
-          body:
-            - if:
-                condition: { gt: [<.token_id.len, 0] }
-                then:
-                  - decl: [gone, string, { call: [<.call, "DELETE", "/api/v1/tokens/${<.token_id}", ""] }]
-            - call: [<.forget]
-
-      - def:
-          name: forget
-          body:
-            - set: [<.token, ""]
-            - set: [<.token_id, ""]
-            - call: [storage.session_remove, "kontor.session"]
 
 # ── what the UI shows ─────────────────────────────────────────────────────
 
@@ -176,6 +31,11 @@
       - [install, string, "", { access: public }]
       - [prefix, string, "", { access: public }]
       - [browsing, i32, 0, { access: public }]
+      # the repository tree (JFrog-style browser, web_ui.md FW-87): which
+      # repositories are open and which version row is picked
+      - [exo_open, i32, 1, { access: public }]
+      - [gen_open, i32, 0, { access: public }]
+      - [ver_pick, i32, -1, { access: public }]
       - [dirs, list<string>, [], { access: public }]
       - [files, list<string>, [], { access: public }]
       # users (FW-70)
@@ -241,6 +101,8 @@
       # text field generation (field) and the page it was made for
       - [form_gen, i32, 0, { access: public }]
       - [shown_page, i32, -1, { access: public }]
+      - [crumb, string, "Artifacts", { access: public }]
+      - [tree_scroll, i32, 0, { access: public }]
       - [bare, ui_style, null, { access: public }]
       - [input_style, ui_label_style, null, { access: public }]
       - [big_style, ui_label_style, null, { access: public }]
@@ -441,6 +303,7 @@
               body:
                 - set: [<.browsing, 0]
                 - set: [<.project, name]
+                - set: [<.ver_pick, -1]
                 - decl: [text, string, { call: [<.api.call, "GET", "/api/v1/catalog/exodus/${name}", ""] }]
                 - call: [<.versions.clear]
                 - set: [<.install, ""]
@@ -464,12 +327,27 @@
                       - set: [idx, { +: [idx, 1] }]
                 - call: [yaml.free, doc]
 
+          # A repository node of the tree opens or closes; opening "generic"
+          # lists its root (web_ui.md FW-87).
+          - def:
+              name: toggle_repo
+              static_off: ["str_cmp"]
+              args: [[repo, string]]
+              body:
+                - if: { condition: { eq: [repo, "exodus"] }, then: [{ set: [<.exo_open, { -: [1, <.exo_open] }] }] }
+                - if:
+                    condition: { eq: [repo, "generic"] }
+                    then:
+                      - set: [<.gen_open, { -: [1, <.gen_open] }]
+                      - if: { condition: { eq: [<.gen_open, 1] }, then: [{ call: [<.browse, ""] }] }
+
           # One directory of generic files (listing.md FL-01).
           - def:
               name: browse
               args: [[where, string]]
               body:
                 - set: [<.browsing, 1]
+                - set: [<.gen_open, 1]
                 - set: [<.prefix, where]
                 - decl: [text, string, { call: [<.api.call, "GET", "/api/v1/list/generic?prefix=${where}", ""] }]
                 - call: [<.dirs.clear]
@@ -741,6 +619,9 @@
                 - if: { condition: { eq: [what, "open_project"] }, then: [{ call: [<.open_project, arg] }] }
                 - if: { condition: { eq: [what, "browse"] }, then: [{ call: [<.browse, arg] }] }
                 - if: { condition: { eq: [what, "browse_up"] }, then: [{ call: [<.browse_up] }] }
+                - if: { condition: { eq: [what, "toggle_repo"] }, then: [{ call: [<.toggle_repo, arg] }] }
+                - if: { condition: { eq: [what, "close_project"] }, then: [{ set: [<.project, ""] }, { set: [<.ver_pick, -1] }] }
+                - if: { condition: { eq: [what, "pick_version"] }, then: [{ decl: [picked, i32, arg] }, { set: [<.ver_pick, picked] }, { set: [<.browsing, 0] }] }
                 - if: { condition: { eq: [what, "save_user"] }, then: [{ set: [done, { call: [<.save_user] }] }] }
                 - if: { condition: { eq: [what, "delete_user"] }, then: [{ set: [done, { call: [<.delete_user, arg] }] }] }
                 - if: { condition: { eq: [what, "preview_policy"] }, then: [{ set: [done, { call: [<.preview_policy] }] }] }
@@ -971,56 +852,83 @@
                 - if: { condition: { lt: [pos, 0] }, then: [{ set: [pos, 0] }] }
                 - return: [pos]
 
-          # ── header and footer ──────────────────────────────────────────
+          # ── navigation: sidebar and top bar (web_ui.md FW-87) ─────────────
+          # The JFrog pattern, not its look: the areas stand in a sidebar on
+          # the left, the top bar names where one is.  Same widths and colours
+          # as cosmos' sidebar.
           - def:
-              name: tab
-              args: [[left, f32], [label, string], [target, i32]]
-              return: f32
+              name: nav_item
+              args: [[top, f32], [label, string], [target, i32]]
               body:
-                - decl: [wide, f32, { +: [{ call: [ui.measure_text, label] }, 32.0] }]
-                - decl: [ink, i32, 0x8796A8FF]
-                - if: { condition: { eq: [<.store.page, target] }, then: [{ set: [ink, 0xDFE6EFFF] }, { call: [<.fill, left, 50.0, wide, 2.0, 0xE8C060FF] }] }
-                - if: { condition: { eq: [{ call: [<.hover, left, 0.0, wide, 52.0] }, 1] }, then: [{ set: [ink, 0xFFFFFFFF] }] }
-                - call: [<.row_text, { +: [left, 16.0] }, 0.0, 52.0, wide, label, ink]
-                - if: { condition: { eq: [{ call: [<.hit, left, 0.0, wide, 52.0] }, 1] }, then: [{ call: [<.store.ask, "go", "${target}"] }] }
-                - return: [{ +: [left, wide] }]
+                - decl: [ink, i32, 0x8FA6BDFF]
+                - if:
+                    condition: { eq: [<.store.page, target] }
+                    then:
+                      - call: [<.fill, 8.0, top, 184.0, 36.0, 0x1C2636FF]
+                      - call: [<.fill, 8.0, top, 3.0, 36.0, 0xE8C060FF]
+                      - set: [ink, 0xE8C060FF]
+                    else:
+                      - if: { condition: { eq: [{ call: [<.hover, 8.0, top, 184.0, 36.0] }, 1] }, then: [{ call: [<.fill, 8.0, top, 184.0, 36.0, 0x16202EFF] }, { set: [ink, 0xFFFFFFFF] }] }
+                - call: [<.row_text, 24.0, top, 36.0, 160.0, label, ink]
+                - if: { condition: { eq: [{ call: [<.hit, 8.0, top, 184.0, 36.0] }, 1] }, then: [{ call: [<.store.ask, "go", "${target}"] }] }
 
           - def:
               name: header
               body:
                 - decl: [win_w, f32, <.width_f]
-                - call: [<.fill, 0.0, 0.0, win_w, 52.0, 0x0E141EFF]
-                - call: [<.fill, 0.0, 51.0, win_w, 1.0, 0x243043FF]
+                - decl: [side_h, f32, { -: [<.height_f, 30.0] }]
+                - call: [<.fill, 0.0, 0.0, 200.0, side_h, 0x0E141EFF]
+                - call: [<.fill, 199.0, 0.0, 1.0, side_h, 0x243043FF]
                 - call: [<.text_big, 20.0, 13.0, "kontor", 0xE8C060FF]
-                - decl: [xpos, f32, 150.0]
+                - call: [<.fill, 200.0, 0.0, { -: [win_w, 200.0] }, 52.0, 0x0E141EFF]
+                - call: [<.fill, 200.0, 51.0, { -: [win_w, 200.0] }, 1.0, 0x243043FF]
                 - if:
                     condition: { and: [{ eq: [{ call: [<.store.can, "read"] }, 1] }, { neq: [<.store.page, 4] }] }
                     then:
-                      - set: [xpos, { call: [<.tab, xpos, "Overview", 0] }]
+                      - call: [<.nav_item, 64.0, "Artifacts", 0]
                 - if:
                     condition: { and: [{ eq: [{ call: [<.store.can, "admin"] }, 1] }, { neq: [<.store.page, 4] }] }
                     then:
-                      - set: [xpos, { call: [<.tab, xpos, "Users", 1] }]
-                      - set: [xpos, { call: [<.tab, xpos, "Retention", 2] }]
-                      - set: [xpos, { call: [<.tab, xpos, "Settings", 3] }]
-                - decl: [right, f32, { -: [win_w, 20.0] }]
+                      - call: [<.text, 24.0, 118.0, "ADMINISTRATION", 0x5A6878FF]
+                      - call: [<.nav_item, 140.0, "Users", 1]
+                      - call: [<.nav_item, 180.0, "Retention", 2]
+                      - call: [<.nav_item, 220.0, "Settings", 3]
+                # where one is
+                - decl: [crumb, string, "Artifacts"]
+                - if: { condition: { eq: [<.store.page, 0] }, then: [{ call: [<.crumb_set] }] }
+                - if: { condition: { eq: [<.store.page, 1] }, then: [{ set: [crumb, "Administration / Users"] }] }
+                - if: { condition: { eq: [<.store.page, 2] }, then: [{ set: [crumb, "Administration / Retention"] }] }
+                - if: { condition: { eq: [<.store.page, 3] }, then: [{ set: [crumb, "Administration / Settings"] }] }
+                - if: { condition: { eq: [<.store.page, 4] }, then: [{ set: [crumb, "Sign in"] }] }
+                - if: { condition: { eq: [<.store.page, 0] }, then: [{ set: [crumb, <.crumb] }] }
+                - call: [<.row_text, 220.0, 0.0, 52.0, { -: [win_w, 600.0] }, crumb, 0x8796A8FF]
+                # the account, at the sidebar's foot and as a sign-out button
+                - decl: [foot, f32, { -: [side_h, 52.0] }]
                 - if:
                     condition: { eq: [{ call: [<.store.signed_in] }, 1] }
                     then:
-                      - decl: [out_w, f32, { call: [<.button_w, "Sign out"] }]
-                      - set: [right, { -: [right, out_w] }]
-                      - if: { condition: { eq: [{ call: [<.button, right, 11.0, out_w, 30.0, "Sign out", 0] }, 1] }, then: [{ call: [<.store.ask, "sign_out", ""] }] }
-                      - decl: [who, string, "${<.store.account}"]
-                      - decl: [who_w, f32, { call: [ui.measure_text, who] }]
-                      - set: [right, { -: [right, { +: [who_w, 16.0] }] }]
-                      - call: [<.row_text, right, 0.0, 52.0, { +: [who_w, 4.0] }, who, 0xDFE6EFFF]
+                      - call: [<.text_fit, 24.0, { -: [foot, 26.0] }, 160.0, "Signed in as ${<.store.account}", 0x8796A8FF]
+                      - if: { condition: { eq: [{ call: [<.button, 8.0, foot, 184.0, 34.0, "Sign out", 2] }, 1] }, then: [{ call: [<.store.ask, "sign_out", ""] }] }
                     else:
                       - if:
                           condition: { neq: [<.store.page, 4] }
                           then:
-                            - decl: [in_w, f32, { call: [<.button_w, "Sign in"] }]
-                            - set: [right, { -: [right, in_w] }]
-                            - if: { condition: { eq: [{ call: [<.button, right, 11.0, in_w, 30.0, "Sign in", 1] }, 1] }, then: [{ set: [<.store.page, 4] }] }
+                            - if: { condition: { eq: [{ call: [<.button, 8.0, foot, 184.0, 34.0, "Sign in", 1] }, 1] }, then: [{ set: [<.store.page, 4] }] }
+
+          # The top bar's path on the Artifacts page: repository, then the
+          # project or folder that is open.
+          - def:
+              name: crumb_set
+              static_off: ["str_cmp"]
+              body:
+                - set: [<.crumb, "Artifacts"]
+                - if:
+                    condition: { eq: [<.store.browsing, 1] }
+                    then:
+                      - set: [<.crumb, "Artifacts / generic"]
+                      - if: { condition: { gt: [<.store.prefix.len, 0] }, then: [{ set: [<.crumb, "Artifacts / generic / ${<.store.prefix}"] }] }
+                    else:
+                      - if: { condition: { gt: [<.store.project.len, 0] }, then: [{ set: [<.crumb, "Artifacts / exodus / ${<.store.project}"] }] }
 
           - def:
               name: footer
@@ -1104,37 +1012,9 @@
                             - set: [tidx, { +: [tidx, 1] }]
                       - set: [body_top, { +: [body_top, { +: [strip_h, 12.0] }] }]
                       - set: [body_h, { -: [body_h, { +: [strip_h, 12.0] }] }]
-                # the project list
-                - decl: [list_w, f32, 300.0]
-                - call: [<.panel, left, body_top, list_w, body_h, "Projects"]
-                - decl: [row_h, f32, 34.0]
-                - decl: [list_top, f32, { +: [body_top, 36.0] }]
-                - decl: [list_h, f32, { -: [body_h, { +: [36.0, 56.0] }] }]
-                - decl: [count, i32, <.store.projects.len]
-                - decl: [fits, i32, { cast: [{ /: [list_h, row_h] }, i32] }]
-                - set: [<.proj_scroll, { call: [<.scrolled, <.proj_scroll, count, fits, left, list_top, list_w, list_h] }]
-                - decl: [idx, i32, <.proj_scroll]
-                - decl: [ypos, f32, list_top]
-                - if: { condition: { eq: [count, 0] }, then: [{ call: [<.text, { +: [left, 16.0] }, { +: [list_top, 8.0] }, "Nothing published yet", 0x8796A8FF] }] }
-                - while:
-                    condition: { and: [{ lt: [idx, count] }, { le: [{ +: [ypos, row_h] }, { +: [list_top, list_h] }] }] }
-                    body:
-                      - decl: [name, string, { call: [<.store.projects.get, idx] }]
-                      - decl: [chosen, i32, 0]
-                      - if: { condition: { and: [{ eq: [<.store.browsing, 0] }, { eq: [<.store.project, name] }] }, then: [{ set: [chosen, 1] }] }
-                      - if: { condition: { eq: [chosen, 1] }, then: [{ call: [<.fill, { +: [left, 6.0] }, ypos, { -: [list_w, 12.0] }, row_h, 0x1C2A3FFF] }, { call: [<.fill, { +: [left, 6.0] }, ypos, 3.0, row_h, 0xE8C060FF] }] }
-                      - if: { condition: { and: [{ eq: [chosen, 0] }, { eq: [{ call: [<.hover, left, ypos, list_w, row_h] }, 1] }] }, then: [{ call: [<.fill, { +: [left, 6.0] }, ypos, { -: [list_w, 12.0] }, row_h, 0x16202EFF] }] }
-                      - call: [<.row_text, { +: [left, 18.0] }, ypos, row_h, { -: [list_w, 36.0] }, name, 0xDFE6EFFF]
-                      - if: { condition: { eq: [{ call: [<.hit, left, ypos, list_w, row_h] }, 1] }, then: [{ call: [<.store.ask, "open_project", name] }] }
-                      - set: [ypos, { +: [ypos, row_h] }]
-                      - set: [idx, { +: [idx, 1] }]
-                # the way into the generic files, at the panel's foot
-                - decl: [gen_top, f32, { -: [{ +: [body_top, body_h] }, 50.0] }]
-                - call: [<.rule, { +: [left, 1.0] }, { -: [gen_top, 6.0] }, { -: [list_w, 2.0] }]
-                - decl: [gen_ink, i32, 0x8FC7FFFF]
-                - if: { condition: { eq: [<.store.browsing, 1] }, then: [{ call: [<.fill, { +: [left, 6.0] }, gen_top, { -: [list_w, 12.0] }, row_h, 0x1C2A3FFF] }, { call: [<.fill, { +: [left, 6.0] }, gen_top, 3.0, row_h, 0xE8C060FF] }] }
-                - call: [<.row_text, { +: [left, 18.0] }, gen_top, row_h, { -: [list_w, 36.0] }, "Generic files  /", gen_ink]
-                - if: { condition: { eq: [{ call: [<.hit, left, gen_top, list_w, row_h] }, 1] }, then: [{ call: [<.store.ask, "browse", ""] }] }
+                # the repository tree (web_ui.md FW-87)
+                - decl: [list_w, f32, 320.0]
+                - call: [<.repo_tree, left, body_top, list_w, body_h]
                 # the detail
                 - decl: [det_left, f32, { +: [left, { +: [list_w, 12.0] }] }]
                 - decl: [det_w, f32, { -: [wide, { +: [list_w, 12.0] }] }]
@@ -1144,6 +1024,206 @@
                       - call: [<.generic_list, det_left, body_top, det_w, body_h]
                     else:
                       - call: [<.project_detail, det_left, body_top, det_w, body_h]
+
+          # A small triangle drawn from 1 px rectangles: pointing down when
+          # open, right when closed (the font has no ▸/▾).
+          - def:
+              name: arrow
+              args: [[left, f32], [top, f32], [open, i32], [color, i32]]
+              body:
+                - decl: [step, i32, 0]
+                - while:
+                    condition: { lt: [step, 5] }
+                    body:
+                      - decl: [off, f32, { cast: [step, f32] }]
+                      - decl: [span, f32, { -: [9.0, { "*": [off, 2.0] }] }]
+                      - if:
+                          condition: { eq: [open, 1] }
+                          then: [{ call: [<.fill, { +: [left, off] }, { +: [top, { +: [off, 2.0] }] }, span, 1.0, color] }]
+                          else: [{ call: [<.fill, { +: [left, { +: [off, 2.0] }] }, { +: [top, off] }, 1.0, span, color] }]
+                      - set: [step, { +: [step, 1] }]
+
+          # One row of the tree.  kind: 0 repository, 1 project, 2 version,
+          # 3 folder, 4 file.  open: -1 leaf, 0 closed, 1 open.  Returns 1
+          # when the row was clicked.
+          - def:
+              name: tree_row
+              args: [[left, f32], [top, f32], [wide, f32], [node, ref<TreeNode>]]
+              return: i32
+              body:
+                - decl: [row_h, f32, 28.0]
+                - decl: [indent, f32, { +: [{ "*": [{ cast: [node.depth, f32] }, 16.0] }, 10.0] }]
+                - if: { condition: { eq: [node.picked, 1] }, then: [{ call: [<.fill, { +: [left, 6.0] }, top, { -: [wide, 12.0] }, row_h, 0x1C2A3FFF] }, { call: [<.fill, { +: [left, 6.0] }, top, 3.0, row_h, 0xE8C060FF] }] }
+                - if: { condition: { and: [{ eq: [node.picked, 0] }, { eq: [{ call: [<.hover, left, top, wide, row_h] }, 1] }] }, then: [{ call: [<.fill, { +: [left, 6.0] }, top, { -: [wide, 12.0] }, row_h, 0x16202EFF] }] }
+                - if: { condition: { ge: [node.open, 0] }, then: [{ call: [<.arrow, { +: [left, indent] }, { +: [top, 9.0] }, node.open, 0x8796A8FF] }] }
+                # the type as a coloured square: repository gold, project
+                # green, version grey-green, folder blue, file grey
+                - decl: [mark, i32, 0x8796A8FF]
+                - if: { condition: { eq: [node.kind, 0] }, then: [{ set: [mark, 0xE8C060FF] }] }
+                - if: { condition: { eq: [node.kind, 1] }, then: [{ set: [mark, 0x66CC88FF] }] }
+                - if: { condition: { eq: [node.kind, 2] }, then: [{ set: [mark, 0x5C8F70FF] }] }
+                - if: { condition: { eq: [node.kind, 3] }, then: [{ set: [mark, 0x8FC7FFFF] }] }
+                - call: [<.fill, { +: [left, { +: [indent, 16.0] }] }, { +: [top, 9.0] }, 10.0, 10.0, mark]
+                - decl: [ink, i32, 0xDFE6EFFF]
+                - if: { condition: { eq: [node.kind, 4] }, then: [{ set: [ink, 0xB8C2CFFF] }] }
+                - decl: [text_x, f32, { +: [left, { +: [indent, 34.0] }] }]
+                - call: [<.row_text, text_x, top, row_h, { -: [{ +: [left, wide] }, { +: [text_x, 60.0] }] }, node.label, ink]
+                - if: { condition: { gt: [node.note.len, 0] }, then: [{ call: [<.row_text, { -: [{ +: [left, wide] }, 56.0] }, top, row_h, 48.0, node.note, 0x8796A8FF] }] }
+                - return: [{ call: [<.hit, left, top, wide, row_h] }]
+
+          # The repositories as a tree (JFrog's artifact browser): exodus with
+          # its projects and the open project's versions, generic with the
+          # path to the open folder and its entries.  Built anew each frame
+          # from what the store holds; a click asks the store to load.
+          - def:
+              name: repo_tree
+              static_off: ["str_cmp"]
+              args: [[left, f32], [top, f32], [wide, f32], [tall, f32]]
+              body:
+                - call: [<.panel, left, top, wide, tall, "Repositories"]
+                - decl: [nodes, list<TreeNode>]
+                - decl: [repo, TreeNode]
+                - set: [repo.label, "exodus"]
+                - set: [repo.note, "${<.store.projects.len}"]
+                - set: [repo.open, <.store.exo_open]
+                - set: [repo.action, "toggle_repo"]
+                - set: [repo.arg, "exodus"]
+                - call: [nodes.push, repo]
+                - if:
+                    condition: { eq: [<.store.exo_open, 1] }
+                    then:
+                      - decl: [pidx, i32, 0]
+                      - while:
+                          condition: { lt: [pidx, <.store.projects.len] }
+                          body:
+                            - decl: [pname, string, { call: [<.store.projects.get, pidx] }]
+                            - decl: [proj, TreeNode]
+                            - set: [proj.depth, 1]
+                            - set: [proj.kind, 1]
+                            - set: [proj.label, pname]
+                            - decl: [is_open, i32, 0]
+                            - if: { condition: { and: [{ eq: [<.store.browsing, 0] }, { eq: [<.store.project, pname] }] }, then: [{ set: [is_open, 1] }] }
+                            - set: [proj.open, is_open]
+                            - set: [proj.action, "open_project"]
+                            - set: [proj.arg, pname]
+                            - if: { condition: { eq: [is_open, 1] }, then: [{ set: [proj.action, "close_project"] }] }
+                            - if: { condition: { and: [{ eq: [is_open, 1] }, { lt: [<.store.ver_pick, 0] }] }, then: [{ set: [proj.picked, 1] }] }
+                            - call: [nodes.push, proj]
+                            - if: { condition: { eq: [is_open, 1] }, then: [{ call: [<.version_nodes, nodes] }] }
+                            - set: [pidx, { +: [pidx, 1] }]
+                - decl: [gen, TreeNode]
+                - set: [gen.label, "generic"]
+                - set: [gen.note, <.store.kpi_files]
+                - set: [gen.open, <.store.gen_open]
+                - set: [gen.action, "toggle_repo"]
+                - set: [gen.arg, "generic"]
+                - if: { condition: { and: [{ eq: [<.store.browsing, 1] }, { eq: [<.store.prefix.len, 0] }] }, then: [{ set: [gen.picked, 1] }] }
+                - call: [nodes.push, gen]
+                - if: { condition: { eq: [<.store.gen_open, 1] }, then: [{ call: [<.generic_nodes, nodes] }] }
+                # draw the window of rows that fits
+                - decl: [row_h, f32, 28.0]
+                - decl: [list_top, f32, { +: [top, 36.0] }]
+                - decl: [list_h, f32, { -: [tall, 44.0] }]
+                - decl: [fits, i32, { cast: [{ /: [list_h, row_h] }, i32] }]
+                - set: [<.tree_scroll, { call: [<.scrolled, <.tree_scroll, nodes.len, fits, left, list_top, wide, list_h] }]
+                - decl: [idx, i32, <.tree_scroll]
+                - decl: [ypos, f32, list_top]
+                - while:
+                    condition: { and: [{ lt: [idx, nodes.len] }, { le: [{ +: [ypos, row_h] }, { +: [list_top, list_h] }] }] }
+                    body:
+                      - decl: [node, TreeNode, { call: [nodes.get, idx] }]
+                      - if:
+                          condition: { and: [{ eq: [{ call: [<.tree_row, left, ypos, wide, node] }, 1] }, { gt: [node.action.len, 0] }] }
+                          then: [{ call: [<.store.ask, node.action, node.arg] }]
+                      - set: [ypos, { +: [ypos, row_h] }]
+                      - set: [idx, { +: [idx, 1] }]
+
+          # The open project's versions as leaves, newest first.
+          - def:
+              name: version_nodes
+              args: [[nodes, list<TreeNode>]]
+              body:
+                - decl: [vidx, i32, 0]
+                - while:
+                    condition: { lt: [vidx, <.store.versions.len] }
+                    body:
+                      - decl: [vline, string, { call: [<.store.versions.get, vidx] }]
+                      - decl: [vparts, list<string>, { call: [vline.split, "   "] }]
+                      - decl: [vnode, TreeNode]
+                      - set: [vnode.depth, 2]
+                      - set: [vnode.kind, 2]
+                      - set: [vnode.open, -1]
+                      - if: { condition: { gt: [vparts.len, 0] }, then: [{ set: [vnode.label, { call: [vparts.get, 0] }] }] }
+                      - if: { condition: { eq: [vidx, 0] }, then: [{ set: [vnode.note, "newest"] }] }
+                      - set: [vnode.action, "pick_version"]
+                      - set: [vnode.arg, "${vidx}"]
+                      - if: { condition: { eq: [vidx, <.store.ver_pick] }, then: [{ set: [vnode.picked, 1] }] }
+                      - call: [nodes.push, vnode]
+                      - set: [vidx, { +: [vidx, 1] }]
+
+          # generic: the path to the open folder (each part an open folder),
+          # then the folder's own entries one level deeper.
+          - def:
+              name: generic_nodes
+              static_off: ["str_cmp"]
+              args: [[nodes, list<TreeNode>]]
+              body:
+                - decl: [depth, i32, 1]
+                - decl: [walked, string, ""]
+                - if:
+                    condition: { gt: [<.store.prefix.len, 0] }
+                    then:
+                      - decl: [parts, list<string>, { call: [<.store.prefix.split, "/"] }]
+                      - decl: [sidx, i32, 0]
+                      - while:
+                          condition: { lt: [sidx, parts.len] }
+                          body:
+                            - decl: [part, string, { call: [parts.get, sidx] }]
+                            - if: { condition: { gt: [walked.len, 0] }, then: [{ set: [walked, "${walked}/"] }] }
+                            - set: [walked, "${walked}${part}"]
+                            - decl: [step, TreeNode]
+                            - set: [step.depth, depth]
+                            - set: [step.kind, 3]
+                            - set: [step.open, 1]
+                            - set: [step.label, part]
+                            - set: [step.action, "browse"]
+                            - set: [step.arg, walked]
+                            - if: { condition: { eq: [sidx, { -: [parts.len, 1] }] }, then: [{ set: [step.picked, 1] }] }
+                            - call: [nodes.push, step]
+                            - set: [depth, { +: [depth, 1] }]
+                            - set: [sidx, { +: [sidx, 1] }]
+                - decl: [base_len, i32, <.store.prefix.len]
+                - decl: [didx, i32, 0]
+                - while:
+                    condition: { lt: [didx, <.store.dirs.len] }
+                    body:
+                      - decl: [dir, string, { call: [<.store.dirs.get, didx] }]
+                      - decl: [shown, string, dir]
+                      - if: { condition: { and: [{ gt: [base_len, 0] }, { gt: [dir.len, base_len] }] }, then: [{ set: [shown, { call: [dir.substr, { +: [base_len, 1] }] }] }] }
+                      - decl: [folder, TreeNode]
+                      - set: [folder.depth, depth]
+                      - set: [folder.kind, 3]
+                      - set: [folder.label, shown]
+                      - set: [folder.action, "browse"]
+                      - set: [folder.arg, dir]
+                      - call: [nodes.push, folder]
+                      - set: [didx, { +: [didx, 1] }]
+                - decl: [fidx, i32, 0]
+                - while:
+                    condition: { lt: [fidx, <.store.files.len] }
+                    body:
+                      - decl: [fline, string, { call: [<.store.files.get, fidx] }]
+                      - decl: [fparts, list<string>, { call: [fline.split, "   "] }]
+                      - decl: [fname, string, ""]
+                      - if: { condition: { gt: [fparts.len, 0] }, then: [{ set: [fname, { call: [fparts.get, 0] }] }] }
+                      - if: { condition: { and: [{ gt: [base_len, 0] }, { gt: [fname.len, base_len] }] }, then: [{ set: [fname, { call: [fname.substr, { +: [base_len, 1] }] }] }] }
+                      - decl: [leaf, TreeNode]
+                      - set: [leaf.depth, depth]
+                      - set: [leaf.kind, 4]
+                      - set: [leaf.open, -1]
+                      - set: [leaf.label, fname]
+                      - call: [nodes.push, leaf]
+                      - set: [fidx, { +: [fidx, 1] }]
 
           - def:
               name: project_detail
@@ -1158,6 +1238,15 @@
                 - call: [<.text_big, { +: [left, 20.0] }, { +: [top, 16.0] }, <.store.project, 0xE8C060FF]
                 - call: [<.text, { +: [left, 20.0] }, { +: [top, 46.0] }, "exodus project", 0x8796A8FF]
                 - decl: [ypos, f32, { +: [top, 76.0] }]
+                # the install line names the version picked in the tree or the table
+                - decl: [cmd, string, <.store.install]
+                - if:
+                    condition: { and: [{ ge: [<.store.ver_pick, 0] }, { lt: [<.store.ver_pick, <.store.versions.len] }] }
+                    then:
+                      - decl: [vline, string, { call: [<.store.versions.get, <.store.ver_pick] }]
+                      - decl: [vparts, list<string>, { call: [vline.split, "   "] }]
+                      - decl: [vat, i32, { call: [cmd.index_of, "--version "] }]
+                      - if: { condition: { and: [{ ge: [vat, 0] }, { gt: [vparts.len, 0] }] }, then: [{ set: [cmd, "${{ call: [cmd.substr, 0, { +: [vat, 10] }] }}${{ call: [vparts.get, 0] }}"] }] }
                 - if:
                     condition: { gt: [<.store.install.len, 0] }
                     then:
@@ -1166,8 +1255,8 @@
                       - decl: [copy_w, f32, { call: [<.button_w, "Copy"] }]
                       - decl: [cmd_w, f32, { -: [wide, { +: [52.0, copy_w] }] }]
                       - call: [<.box, { +: [left, 20.0] }, ypos, cmd_w, 34.0, 0x0A0D14FF, 0x243043FF]
-                      - call: [<.row_text, { +: [left, 32.0] }, ypos, 34.0, { -: [cmd_w, 24.0] }, <.store.install, 0x8FC7FFFF]
-                      - if: { condition: { eq: [{ call: [<.button, { +: [left, { +: [28.0, cmd_w] }] }, ypos, copy_w, 34.0, "Copy", 0] }, 1] }, then: [{ call: [input.clipboard_set, <.store.install] }, { set: [<.store.message, "Install command copied"] }] }
+                      - call: [<.row_text, { +: [left, 32.0] }, ypos, 34.0, { -: [cmd_w, 24.0] }, cmd, 0x8FC7FFFF]
+                      - if: { condition: { eq: [{ call: [<.button, { +: [left, { +: [28.0, cmd_w] }] }, ypos, copy_w, 34.0, "Copy", 0] }, 1] }, then: [{ call: [input.clipboard_set, cmd] }, { set: [<.store.message, "Install command copied"] }] }
                       - set: [ypos, { +: [ypos, 54.0] }]
                 # the versions, newest first, as a table
                 - decl: [col_ver, f32, { +: [left, 20.0] }]
@@ -1191,6 +1280,8 @@
                       - decl: [parts, list<string>, { call: [row_line.split, "   "] }]
                       - decl: [ink, i32, 0xDFE6EFFF]
                       - if: { condition: { gt: [idx, 0] }, then: [{ set: [ink, 0xB8C2CFFF] }] }
+                      - if: { condition: { eq: [idx, <.store.ver_pick] }, then: [{ call: [<.box, { +: [left, 14.0] }, ypos, { -: [wide, 28.0] }, row_h, 0x1B2638FF, 0x1B2638FF] }] }
+                      - if: { condition: { eq: [{ call: [<.hit, { +: [left, 14.0] }, ypos, { -: [wide, 28.0] }, row_h] }, 1] }, then: [{ call: [<.store.ask, "pick_version", "${idx}"] }] }
                       - if: { condition: { gt: [parts.len, 0] }, then: [{ call: [<.row_text, col_ver, ypos, row_h, { -: [col_size, { +: [col_ver, 12.0] }] }, { call: [parts.get, 0] }, ink] }] }
                       - if: { condition: { gt: [parts.len, 1] }, then: [{ call: [<.row_text, col_size, ypos, row_h, { -: [col_who, { +: [col_size, 12.0] }] }, { call: [parts.get, 1] }, 0x8796A8FF] }] }
                       - if: { condition: { gt: [parts.len, 2] }, then: [{ call: [<.row_text, col_who, ypos, row_h, { -: [{ +: [left, wide] }, { +: [col_who, 20.0] }] }, { call: [parts.get, 2] }, 0x8796A8FF] }] }
@@ -1427,9 +1518,9 @@
                 - call: [gl.clear_all, 0.039, 0.051, 0.078, 1.0]
                 - call: [ui.begin, <.win]
                 - call: [<.header]
-                - decl: [left, f32, 20.0]
+                - decl: [left, f32, 220.0]
                 - decl: [top, f32, 68.0]
-                - decl: [wide, f32, { -: [<.width_f, 40.0] }]
+                - decl: [wide, f32, { -: [<.width_f, 240.0] }]
                 - decl: [tall, f32, { -: [<.height_f, { +: [68.0, 46.0] }] }]
                 - decl: [page, i32, <.store.page]
                 - if: { condition: { eq: [page, 0] }, then: [{ call: [<.overview_page, left, top, wide, tall] }] }

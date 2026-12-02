@@ -1,0 +1,164 @@
+# kontor's web UI: the JSON helpers, the HTTP side (`api`, FW-79) and the
+# row model of the repository tree.  Split off kontor_ui.aiml so each file
+# stays within aiml's size limits (spec/49 §3, §14).
+
+- import: "../lib/text.aiml"
+
+# ── JSON helpers (JSON is YAML, aiml spec/60) ─────────────────────────────
+
+# The scalar at `key` of the document `text`'s root mapping ("" if absent).
+- def:
+    name: ui_json_field
+    args: [[text, string], [key, string]]
+    return: string
+    body:
+      - if: { condition: { eq: [text.len, 0] }, then: [{ return: [""] }] }
+      - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse, text] }]
+      - decl: [root, ptr<yaml_node>, { call: [yaml.root, doc] }]
+      - decl: [found, string, { call: [yaml.scalar, { call: [yaml.get, root, key] }] }]
+      - call: [yaml.free, doc]
+      - if: { condition: { eq: [found, null] }, then: [{ return: [""] }] }
+      - return: [found]
+
+# The keys of a mapping, ", "-separated ("" when none).
+- def:
+    name: ui_keys_csv
+    args: [[node, ptr<yaml_node>]]
+    return: string
+    body:
+      - decl: [out, string, ""]
+      - decl: [count, i32, { call: [yaml.size, node] }]
+      - decl: [idx, i32, 0]
+      - while:
+          condition: { lt: [idx, count] }
+          body:
+            - if: { condition: { gt: [out.len, 0] }, then: [{ set: [out, "${out}, "] }] }
+            - set: [out, "${out}${{ call: [yaml.key, node, idx] }}"]
+            - set: [idx, { +: [idx, 1] }]
+      - return: [out]
+
+# "1.5 MiB" — sizes in base 1024 (FW-35).
+- def:
+    name: ui_bytes
+    args: [[count, i64]]
+    return: string
+    body:
+      - if: { condition: { lt: [count, 1024] }, then: [{ return: ["${count} B"] }] }
+      - decl: [units, list<string>, ["KiB", "MiB", "GiB", "TiB"]]
+      - decl: [value, f64, count]
+      - decl: [unit_idx, i32, -1]
+      - while:
+          condition: { and: [{ ge: [value, 1024.0] }, { lt: [unit_idx, 3] }] }
+          body:
+            - set: [value, { /: [value, 1024.0] }]
+            - set: [unit_idx, { +: [unit_idx, 1] }]
+      - decl: [tenths, i64, { "*": [value, 10.0] }]
+      - decl: [whole, i64, { /: [tenths, 10] }]
+      - decl: [frac, i64, { -: [tenths, { "*": [whole, 10] }] }]
+      - return: ["${whole}.${frac} ${{ call: [units.get, unit_idx] }}"]
+
+# ── HTTP and the session ──────────────────────────────────────────────────
+
+- class:
+    name: UiApi
+    members:
+      # "" in the browser (same origin); "http://127.0.0.1:<port>" natively.
+      - [base, string, "", { access: public }]
+      - [token, string, "", { access: public }]
+      - [token_id, string, "", { access: public }]
+      - [status, i32, 0, { access: public }]
+    methods:
+      - def:
+          name: headers
+          return: string
+          body:
+            - decl: [lines, string, "Content-Type: application/json"]
+            - if:
+                condition: { gt: [<.token.len, 0] }
+                then:
+                  - set: [lines, "${lines}\nAuthorization: Bearer ${<.token}"]
+            - return: [lines]
+
+      # One request; the body whatever the status, `status` set (0: no answer).
+      - def:
+          name: call
+          args: [[method, string], [path, string], [body, string]]
+          return: string
+          body:
+            - decl: [answer, string, { call: [http.fetch, method, "${<.base}${path}", { call: [<.headers] }, body] }]
+            - set: [<.status, { call: [http.fetch_status] }]
+            - if: { condition: { eq: [answer, null] }, then: [{ return: [""] }] }
+            - return: [answer]
+
+      - def:
+          name: remember
+          args: [[ident, string], [secret, string]]
+          body:
+            - set: [<.token_id, ident]
+            - set: [<.token, secret]
+            - call: [storage.session_set, "kontor.session", "${ident}:${secret}"]
+
+      # FW-20: a session from user and password.  1 when signed in.
+      - def:
+          name: login
+          args: [[user, string], [password, string]]
+          return: i32
+          body:
+            - decl: [basic, string, { call: [base64.encode, "${user}:${password}"] }]
+            - decl: [answer, string, { call: [http.fetch, "POST", "${<.base}/api/v1/sessions", "Authorization: Basic ${basic}", ""] }]
+            - set: [<.status, { call: [http.fetch_status] }]
+            - if: { condition: { neq: [<.status, 201] }, then: [{ return: [0] }] }
+            - call: [<.remember, { call: [ui_json_field, answer, "id"] }, { call: [ui_json_field, answer, "token"] }]
+            - return: [1]
+
+      # FW-21/FW-22: a session the SSO handed over in the fragment
+      # (#token=<id>:<secret>; storage.hash gives it without the "#"), else
+      # the one this tab kept.  1 when found.
+      - def:
+          name: restore
+          return: i32
+          body:
+            - decl: [frag, string, { call: [storage.hash] }]
+            - decl: [kept, string, ""]
+            - if:
+                condition: { eq: [{ call: [frag.starts_with, "token="] }, 1] }
+                then:
+                  - set: [kept, { call: [frag.substr, 6] }]
+                  - call: [storage.set_hash, ""]
+                else:
+                  - set: [kept, { call: [storage.session_get, "kontor.session"] }]
+            - if: { condition: { eq: [kept, null] }, then: [{ return: [0] }] }
+            - decl: [colon, i32, { call: [kept.index_of, ":"] }]
+            - if: { condition: { le: [colon, 0] }, then: [{ return: [0] }] }
+            - call: [<.remember, { call: [kept.substr, 0, colon] }, { call: [kept.substr, { +: [colon, 1] }] }]
+            - return: [1]
+
+      # FW-23: revoke the session token, then forget it.
+      - def:
+          name: logout
+          body:
+            - if:
+                condition: { gt: [<.token_id.len, 0] }
+                then:
+                  - decl: [gone, string, { call: [<.call, "DELETE", "/api/v1/tokens/${<.token_id}", ""] }]
+            - call: [<.forget]
+
+      - def:
+          name: forget
+          body:
+            - set: [<.token, ""]
+            - set: [<.token_id, ""]
+            - call: [storage.session_remove, "kontor.session"]
+
+# One row of the repository tree (web_ui.md FW-87).
+- model:
+    name: TreeNode
+    fields:
+      - [depth, i32]
+      - [kind, i32]       # 0 repository, 1 project, 2 version, 3 folder, 4 file
+      - [open, i32]       # -1 leaf, 0 closed, 1 open
+      - [picked, i32]     # 1 = this row is what the detail shows
+      - [label, string]
+      - [note, string]    # right-aligned: a count, "newest"
+      - [action, string]  # what a click asks the store for
+      - [arg, string]
