@@ -30,5 +30,5 @@ done
 setup "generic file" "$(adm -X PUT --data-binary 'hello' "$BASE/generic/ci/a.txt")" 201
 
 echo "ui logic (FW-102)"
-"$AIML_BIN" tests/ui_logic.aiml -- "$BASE" 2>&1 | grep -v WARNING
+"$AIML_BIN" tests/ui_logic.aiml --asset-roots=ui/assets -- "$BASE" 2>&1 | grep -v WARNING
 exit "${PIPESTATUS[0]}"

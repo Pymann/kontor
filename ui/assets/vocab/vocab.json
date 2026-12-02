@@ -1,0 +1,402 @@
+{
+ "Artifacts": [
+  "Artifacts",
+  "Artefakte"
+ ],
+ "ADMINISTRATION": [
+  "ADMINISTRATION",
+  "VERWALTUNG"
+ ],
+ "Users": [
+  "Users",
+  "Benutzer"
+ ],
+ "Retention": [
+  "Retention",
+  "Aufbewahrung"
+ ],
+ "Settings": [
+  "Settings",
+  "Einstellungen"
+ ],
+ "Administration / Users": [
+  "Administration / Users",
+  "Verwaltung / Benutzer"
+ ],
+ "Administration / Retention": [
+  "Administration / Retention",
+  "Verwaltung / Aufbewahrung"
+ ],
+ "Administration / Settings": [
+  "Administration / Settings",
+  "Verwaltung / Einstellungen"
+ ],
+ "Sign in": [
+  "Sign in",
+  "Anmelden"
+ ],
+ "Sign out": [
+  "Sign out",
+  "Abmelden"
+ ],
+ "Signed in as {1}": [
+  "Signed in as {1}",
+  "Angemeldet als {1}"
+ ],
+ "Signed out": [
+  "Signed out",
+  "Abgemeldet"
+ ],
+ "Sign-in failed": [
+  "Sign-in failed",
+  "Anmeldung fehlgeschlagen"
+ ],
+ "Sign in to kontor": [
+  "Sign in to kontor",
+  "Bei kontor anmelden"
+ ],
+ "User": [
+  "User",
+  "Benutzer"
+ ],
+ "Password": [
+  "Password",
+  "Passwort"
+ ],
+ "Your session has ended": [
+  "Your session has ended",
+  "Deine Sitzung ist abgelaufen"
+ ],
+ "{1} failed ({2})": [
+  "{1} failed ({2})",
+  "{1} fehlgeschlagen ({2})"
+ ],
+ "Overview": [
+  "Overview",
+  "Übersicht"
+ ],
+ "Project": [
+  "Project",
+  "Projekt"
+ ],
+ "Listing": [
+  "Listing",
+  "Verzeichnis"
+ ],
+ "Run log": [
+  "Run log",
+  "Laufprotokoll"
+ ],
+ "Preview": [
+  "Preview",
+  "Vorschau"
+ ],
+ "Artifacts / generic": [
+  "Artifacts / generic",
+  "Artefakte / generic"
+ ],
+ "Artifacts / generic / {1}": [
+  "Artifacts / generic / {1}",
+  "Artefakte / generic / {1}"
+ ],
+ "Artifacts / exodus / {1}": [
+  "Artifacts / exodus / {1}",
+  "Artefakte / exodus / {1}"
+ ],
+ "{1} blobs, {2} on disk": [
+  "{1} blobs, {2} on disk",
+  "{1} Blobs, {2} belegt"
+ ],
+ "exodus projects": [
+  "exodus projects",
+  "exodus-Projekte"
+ ],
+ "generic files": [
+  "generic files",
+  "generic-Dateien"
+ ],
+ "on disk ({1} blobs)": [
+  "on disk ({1} blobs)",
+  "belegt ({1} Blobs)"
+ ],
+ "running transfers": [
+  "running transfers",
+  "laufende Übertragungen"
+ ],
+ "Running transfers": [
+  "Running transfers",
+  "Laufende Übertragungen"
+ ],
+ "idle": [
+  "idle",
+  "ruhig"
+ ],
+ "Idle: no uploads or downloads": [
+  "Idle: no uploads or downloads",
+  "Ruhig: keine Up- oder Downloads"
+ ],
+ "Active: {1} uploading, {2} downloading": [
+  "Active: {1} uploading, {2} downloading",
+  "Aktiv: {1} Uploads, {2} Downloads"
+ ],
+ "(body still arriving)": [
+  "(body still arriving)",
+  "(Inhalt kommt noch)"
+ ],
+ "{1}, by {2}": [
+  "{1}, by {2}",
+  "{1}, von {2}"
+ ],
+ "Repositories": [
+  "Repositories",
+  "Repositories"
+ ],
+ "newest": [
+  "newest",
+  "neueste"
+ ],
+ "Pick a project on the left to see its versions and how to install it.": [
+  "Pick a project on the left to see its versions and how to install it.",
+  "Links ein Projekt wählen, um seine Versionen und den Installationsbefehl zu sehen."
+ ],
+ "exodus project": [
+  "exodus project",
+  "exodus-Projekt"
+ ],
+ "INSTALL": [
+  "INSTALL",
+  "INSTALLIEREN"
+ ],
+ "Copy": [
+  "Copy",
+  "Kopieren"
+ ],
+ "Install command copied": [
+  "Install command copied",
+  "Installationsbefehl kopiert"
+ ],
+ "VERSION": [
+  "VERSION",
+  "VERSION"
+ ],
+ "SIZE": [
+  "SIZE",
+  "GRÖSSE"
+ ],
+ "PUBLISHED BY": [
+  "PUBLISHED BY",
+  "VERÖFFENTLICHT VON"
+ ],
+ "Up": [
+  "Up",
+  "Hoch"
+ ],
+ "NAME": [
+  "NAME",
+  "NAME"
+ ],
+ "Empty": [
+  "Empty",
+  "Leer"
+ ],
+ "Delete": [
+  "Delete",
+  "Löschen"
+ ],
+ "Edit": [
+  "Edit",
+  "Bearbeiten"
+ ],
+ "ROLES": [
+  "ROLES",
+  "ROLLEN"
+ ],
+ "New or changed user": [
+  "New or changed user",
+  "Neuer oder geänderter Benutzer"
+ ],
+ "Name": [
+  "Name",
+  "Name"
+ ],
+ "Password (empty keeps it)": [
+  "Password (empty keeps it)",
+  "Passwort (leer lässt es unverändert)"
+ ],
+ "Roles, comma separated": [
+  "Roles, comma separated",
+  "Rollen, durch Komma getrennt"
+ ],
+ "e.g. reader, team-aiml, writer@aiml": [
+  "e.g. reader, team-aiml, writer@aiml",
+  "z. B. reader, team-aiml, writer@aiml"
+ ],
+ "Clear": [
+  "Clear",
+  "Leeren"
+ ],
+ "Save user": [
+  "Save user",
+  "Benutzer speichern"
+ ],
+ "ACCESS PER REPO": [
+  "ACCESS PER REPO",
+  "ZUGRIFF JE REPO"
+ ],
+ "writer           everywhere": [
+  "writer           everywhere",
+  "writer           überall"
+ ],
+ "writer@aiml      only in repo aiml": [
+  "writer@aiml      only in repo aiml",
+  "writer@aiml      nur im Repo aiml"
+ ],
+ "reader@generic/a/b  below that path": [
+  "reader@generic/a/b  below that path",
+  "reader@generic/a/b  unterhalb dieses Pfads"
+ ],
+ "A repo bundles generic, OCI and exodus;": [
+  "A repo bundles generic, OCI and exodus;",
+  "Ein Repo bündelt generic, OCI und exodus;"
+ ],
+ "without settings: generic/, oci/, exodus/<name>.": [
+  "without settings: generic/, oci/, exodus/<name>.",
+  "ohne Einstellungen: generic/, oci/, exodus/<name>."
+ ],
+ "none configured": [
+  "none configured",
+  "keine eingerichtet"
+ ],
+ "Repos: {1}": [
+  "Repos: {1}",
+  "Repos: {1}"
+ ],
+ "Groups: {1}": [
+  "Groups: {1}",
+  "Gruppen: {1}"
+ ],
+ "Define both under Settings (repos, roles).": [
+  "Define both under Settings (repos, roles).",
+  "Beides unter Einstellungen festlegen (repos, roles)."
+ ],
+ "Saving the user": [
+  "Saving the user",
+  "Benutzer speichern"
+ ],
+ "Saving the user failed: {1}": [
+  "Saving the user failed: {1}",
+  "Benutzer speichern fehlgeschlagen: {1}"
+ ],
+ "User {1} saved": [
+  "User {1} saved",
+  "Benutzer {1} gespeichert"
+ ],
+ "Deleting {1} failed: {2}": [
+  "Deleting {1} failed: {2}",
+  "Löschen von {1} fehlgeschlagen: {2}"
+ ],
+ "User {1} deleted": [
+  "User {1} deleted",
+  "Benutzer {1} gelöscht"
+ ],
+ "Policy": [
+  "Policy",
+  "Regeln"
+ ],
+ "JSON or YAML; Preview shows what it would delete, nothing is deleted": [
+  "JSON or YAML; Preview shows what it would delete, nothing is deleted",
+  "JSON oder YAML; die Vorschau zeigt nur, was gelöscht würde"
+ ],
+ "Save": [
+  "Save",
+  "Speichern"
+ ],
+ "Run now": [
+  "Run now",
+  "Jetzt ausführen"
+ ],
+ "WOULD DELETE": [
+  "WOULD DELETE",
+  "WÜRDE LÖSCHEN"
+ ],
+ "Nothing yet. Press Preview.": [
+  "Nothing yet. Press Preview.",
+  "Noch nichts. Vorschau drücken."
+ ],
+ "Past runs": [
+  "Past runs",
+  "Bisherige Läufe"
+ ],
+ "RUN": [
+  "RUN",
+  "LAUF"
+ ],
+ "TRIGGER": [
+  "TRIGGER",
+  "AUSLÖSER"
+ ],
+ "DELETED": [
+  "DELETED",
+  "GELÖSCHT"
+ ],
+ "No runs yet": [
+  "No runs yet",
+  "Noch keine Läufe"
+ ],
+ "Saving the policy": [
+  "Saving the policy",
+  "Regeln speichern"
+ ],
+ "Saving the policy failed: {1}": [
+  "Saving the policy failed: {1}",
+  "Regeln speichern fehlgeschlagen: {1}"
+ ],
+ "Policy saved": [
+  "Policy saved",
+  "Regeln gespeichert"
+ ],
+ "Preview failed: {1}": [
+  "Preview failed: {1}",
+  "Vorschau fehlgeschlagen: {1}"
+ ],
+ "Preview: {1} to delete, {2} freed": [
+  "Preview: {1} to delete, {2} freed",
+  "Vorschau: {1} zu löschen, {2} frei"
+ ],
+ "Starting the run": [
+  "Starting the run",
+  "Lauf wird gestartet"
+ ],
+ "Run {1} started": [
+  "Run {1} started",
+  "Lauf {1} gestartet"
+ ],
+ "{1}   {2} deleted": [
+  "{1}   {2} deleted",
+  "{1}   {2} gelöscht"
+ ],
+ "Save settings": [
+  "Save settings",
+  "Einstellungen speichern"
+ ],
+ "Saving the settings": [
+  "Saving the settings",
+  "Einstellungen speichern"
+ ],
+ "Saving the settings failed: {1}": [
+  "Saving the settings failed: {1}",
+  "Einstellungen speichern fehlgeschlagen: {1}"
+ ],
+ "Settings saved": [
+  "Settings saved",
+  "Einstellungen gespeichert"
+ ],
+ "Keys: public_url, anonymous, session_hours, roles (groups: [\"read\", \"write@aiml\"]), repos ({\"aiml\": [\"generic/aiml\", \"oci/aiml\"]})": [
+  "Keys: public_url, anonymous, session_hours, roles (groups: [\"read\", \"write@aiml\"]), repos ({\"aiml\": [\"generic/aiml\", \"oci/aiml\"]})",
+  "Schlüssel: public_url, anonymous, session_hours, roles (Gruppen: [\"read\", \"write@aiml\"]), repos ({\"aiml\": [\"generic/aiml\", \"oci/aiml\"]})"
+ ],
+ "none": [
+  "none",
+  "keine"
+ ]
+}

@@ -290,8 +290,8 @@ an aiml program, `ui/kontor_ui.aiml`, drawn with aiml's UI widgets
   Escape closes a dialog).
 - **FW-83** Size budget: the wasm file ≤ 3 MiB gzip-compressed; first
   render ≤ 2 s on a local network.
-- **FW-84** **Look** (owner, 2026-11-26: "Layout reparieren und auf eine
-  ordentliche Farb- und Layoutsprache bringen"): the dark palette of cosmos
+- **FW-84** **Look** (owner, 2026-11-26: "fix the layout and give it a proper
+  colour and layout language"): the dark palette of cosmos
   (background `#0A0D14`, panels `#111824` with a `#243043` border, text
   `#DFE6EF`, captions `#8796A8`, accent `#E8C060`; green, red and yellow as
   in cosmos' run states). A sidebar on the left (FW-87) and a top bar with
@@ -315,6 +315,15 @@ an aiml program, `ui/kontor_ui.aiml`, drawn with aiml's UI widgets
   tree or the table marks its row and puts that version into the install
   command. Same layout in cosmos (doc/spec/107 of cosmos), so both tools
   read alike.
+- **FW-88** **Language** (owner, 2026-12-02: everything in kontor, ufo and cosmos is
+  English; the GUIs can be switched to German with aiml's vocab feature). The UI is
+  written in English. `ui/assets/vocab/languages.json` and `vocab.json` (aiml spec/44_8)
+  carry the German texts; every drawn text and button label goes through
+  `vocab.lookup`, and messages with values are translated whole with placeholders
+  (`ui_fmt("User {1} saved", name)`), so a translation can put the value where its
+  grammar wants it. A button at the sidebar's foot switches between English and
+  Deutsch; the choice is kept in localStorage (`kontor.lang`). A text missing from the
+  vocabulary stays English.
 - **FW-85** Layout is drawn, not flowed: the view draws with
   `ui.draw_rect`/`ui.draw_text` at window pixels and tests its own clicks;
   only the text fields are aiml widgets, each in a grid cell of its own.

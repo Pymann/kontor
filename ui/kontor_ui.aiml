@@ -103,6 +103,8 @@
       - [shown_page, i32, -1, { access: public }]
       - [crumb, string, "Artifacts", { access: public }]
       - [tree_scroll, i32, 0, { access: public }]
+      # 0 English (the source), 1 German (ui/assets/vocab, aiml spec/44_8)
+      - [lang, i32, 0, { access: public }]
       - [bare, ui_style, null, { access: public }]
       - [input_style, ui_label_style, null, { access: public }]
       - [big_style, ui_label_style, null, { access: public }]
@@ -136,7 +138,7 @@
                 - if:
                     condition: { or: [{ lt: [code, 200] }, { ge: [code, 300] }] }
                     then:
-                      - set: [<.message, "${what} failed (${code})"]
+                      - set: [<.message, { call: [ui_fmt, "{1} failed ({2})", { call: [vocab.lookup, what] }, "${code}"] }]
                       - return: [0]
                 - return: [1]
 
@@ -194,7 +196,7 @@
                       - return: [0]
                 - set: [<.login_password, ""]
                 - decl: [known, i32, { call: [<.whoami] }]
-                - set: [<.message, "Signed in as ${<.account}"]
+                - set: [<.message, { call: [ui_fmt, "Signed in as {1}", <.account, ""] }]
                 - set: [<.page, 0]
                 - call: [<.load_overview]
                 - return: [1]
@@ -226,7 +228,7 @@
                 - decl: [blobs, string, { call: [yaml.scalar, { call: [yaml.get, head, "blob_count"] }] }]
                 - decl: [gen, ref<yaml_node>, { call: [yaml.get, root, "generic"] }]
                 - decl: [gen_files, string, { call: [yaml.scalar, { call: [yaml.get, gen, "files"] }] }]
-                - set: [<.totals, "${blobs} blobs, ${{ call: [ui_bytes, disk] }} on disk, ${gen_files} generic files"]
+                - set: [<.totals, { call: [ui_fmt, "{1} blobs, {2} on disk", "${blobs}", { call: [ui_bytes, disk] }] }]
                 - set: [<.kpi_blobs, blobs]
                 - set: [<.kpi_disk, { call: [ui_bytes, disk] }]
                 - set: [<.kpi_files, gen_files]
@@ -267,7 +269,7 @@
                     then:
                       - set: [<.activity, "Idle: no uploads or downloads"]
                     else:
-                      - set: [<.activity, "Active: ${ups} uploading, ${downs} downloading"]
+                      - set: [<.activity, { call: [ui_fmt, "Active: {1} uploading, {2} downloading", "${ups}", "${downs}"] }]
                 - decl: [idx, i32, 0]
                 - while:
                     condition: { lt: [idx, count] }
@@ -281,7 +283,7 @@
                       - decl: [size, i64, size_text]
                       - if: { condition: { or: [{ eq: [where.len, 0] }, { eq: [where, "null"] }] }, then: [{ set: [where, "(body still arriving)"] }] }
                       - decl: [line, string, "${way} ${where}, ${{ call: [ui_bytes, size] }}, ${phase}"]
-                      - if: { condition: { and: [{ gt: [who.len, 0] }, { neq: [who, "null"] }] }, then: [{ set: [line, "${line}, by ${who}"] }] }
+                      - if: { condition: { and: [{ gt: [who.len, 0] }, { neq: [who, "null"] }] }, then: [{ set: [line, { call: [ui_fmt, "{1}, by {2}", line, who] }] }] }
                       - call: [<.activity_lines.push, line]
                       - set: [idx, { +: [idx, 1] }]
                 - call: [yaml.free, doc]
@@ -468,9 +470,9 @@
                     condition: { eq: [{ call: [<.answered, "Saving the user"] }, 0] }
                     then:
                       - decl: [why, string, { call: [ui_json_field, text, "error"] }]
-                      - if: { condition: { gt: [why.len, 0] }, then: [{ set: [<.message, "Saving the user failed: ${why}"] }] }
+                      - if: { condition: { gt: [why.len, 0] }, then: [{ set: [<.message, { call: [ui_fmt, "Saving the user failed: {1}", why, ""] }] }] }
                       - return: [0]
-                - set: [<.message, "User ${<.form_name} saved"]
+                - set: [<.message, { call: [ui_fmt, "User {1} saved", <.form_name, ""] }]
                 - set: [<.form_password, ""]
                 - call: [<.load_users]
                 - return: [1]
@@ -485,9 +487,9 @@
                     condition: { eq: [{ call: [<.answered, "Deleting ${name}"] }, 0] }
                     then:
                       - decl: [why, string, { call: [ui_json_field, text, "error"] }]
-                      - if: { condition: { gt: [why.len, 0] }, then: [{ set: [<.message, "Deleting ${name} failed: ${why}"] }] }
+                      - if: { condition: { gt: [why.len, 0] }, then: [{ set: [<.message, { call: [ui_fmt, "Deleting {1} failed: {2}", name, why] }] }] }
                       - return: [0]
-                - set: [<.message, "User ${name} deleted"]
+                - set: [<.message, { call: [ui_fmt, "User {1} deleted", name, ""] }]
                 - call: [<.load_users]
                 - return: [1]
 
@@ -518,7 +520,7 @@
                       - decl: [run_id, string, { call: [yaml.scalar, { call: [yaml.get, item, "run"] }] }]
                       - decl: [trigger, string, { call: [yaml.scalar, { call: [yaml.get, item, "trigger"] }] }]
                       - decl: [deleted, string, { call: [yaml.scalar, { call: [yaml.get, item, "deleted"] }] }]
-                      - call: [<.runs.push, "${run_id}   ${trigger}   ${deleted} deleted"]
+                      - call: [<.runs.push, { call: [ui_fmt, "{1}   {2} deleted", "${run_id}   ${trigger}", "${deleted}"] }]
                       - set: [idx, { +: [idx, 1] }]
                 - call: [yaml.free, doc]
 
@@ -531,7 +533,7 @@
                     condition: { eq: [{ call: [<.answered, "Saving the policy"] }, 0] }
                     then:
                       - decl: [why, string, { call: [ui_json_field, text, "error"] }]
-                      - if: { condition: { gt: [why.len, 0] }, then: [{ set: [<.message, "Saving the policy failed: ${why}"] }] }
+                      - if: { condition: { gt: [why.len, 0] }, then: [{ set: [<.message, { call: [ui_fmt, "Saving the policy failed: {1}", why, ""] }] }] }
                       - return: [0]
                 - set: [<.message, "Policy saved"]
                 - return: [1]
@@ -547,7 +549,7 @@
                     condition: { eq: [{ call: [<.answered, "Preview"] }, 0] }
                     then:
                       - decl: [why, string, { call: [ui_json_field, text, "error"] }]
-                      - if: { condition: { gt: [why.len, 0] }, then: [{ set: [<.message, "Preview failed: ${why}"] }] }
+                      - if: { condition: { gt: [why.len, 0] }, then: [{ set: [<.message, { call: [ui_fmt, "Preview failed: {1}", why, ""] }] }] }
                       - return: [0]
                 - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse, text] }]
                 - decl: [root, ptr<yaml_node>, { call: [yaml.root, doc] }]
@@ -566,7 +568,7 @@
                 - decl: [freed_text, string, { call: [yaml.scalar, { call: [yaml.get, root, "bytes"] }] }]
                 - decl: [freed, i64, freed_text]
                 - call: [yaml.free, doc]
-                - set: [<.message, "Preview: ${count} to delete, ${{ call: [ui_bytes, freed] }} freed"]
+                - set: [<.message, { call: [ui_fmt, "Preview: {1} to delete, {2} freed", "${count}", { call: [ui_bytes, freed] }] }]
                 - return: [1]
 
           - def:
@@ -576,7 +578,7 @@
                 - decl: [text, string, { call: [<.api.call, "POST", "/api/v1/retention/run", ""] }]
                 - if: { condition: { eq: [{ call: [<.answered, "Starting the run"] }, 0] }, then: [{ return: [0] }] }
                 - decl: [run_id, string, { call: [ui_json_field, text, "run"] }]
-                - set: [<.message, "Run ${run_id} started"]
+                - set: [<.message, { call: [ui_fmt, "Run {1} started", run_id, ""] }]
                 - call: [<.load_runs]
                 - return: [1]
 
@@ -596,7 +598,7 @@
                     condition: { eq: [{ call: [<.answered, "Saving the settings"] }, 0] }
                     then:
                       - decl: [why, string, { call: [ui_json_field, text, "error"] }]
-                      - if: { condition: { gt: [why.len, 0] }, then: [{ set: [<.message, "Saving the settings failed: ${why}"] }] }
+                      - if: { condition: { gt: [why.len, 0] }, then: [{ set: [<.message, { call: [ui_fmt, "Saving the settings failed: {1}", why, ""] }] }] }
                       - return: [0]
                 - set: [<.message, "Settings saved"]
                 - call: [<.load_settings]
@@ -676,7 +678,7 @@
               name: text
               args: [[left, f32], [top, f32], [line, string], [color, i32]]
               body:
-                - call: [ui.draw_text, left, top, line, color]
+                - call: [ui.draw_text, left, top, { call: [vocab.lookup, line] }, color]
 
           - def:
               name: text_big
@@ -685,9 +687,9 @@
                 - if:
                     condition: { neq: [<.big_style, null] }
                     then:
-                      - call: [ui.draw_text, left, top, line, color, <.big_style]
+                      - call: [ui.draw_text, left, top, { call: [vocab.lookup, line] }, color, <.big_style]
                     else:
-                      - call: [ui.draw_text, left, top, line, color]
+                      - call: [ui.draw_text, left, top, { call: [vocab.lookup, line] }, color]
 
           # `line` cut to `wide` pixels, with "..." when it had to be cut.
           - def:
@@ -709,7 +711,7 @@
               name: text_fit
               args: [[left, f32], [top, f32], [wide, f32], [line, string], [color, i32]]
               body:
-                - call: [ui.draw_text, left, top, { call: [<.fit, line, wide] }, color]
+                - call: [ui.draw_text, left, top, { call: [<.fit, { call: [vocab.lookup, line] }, wide] }, color]
 
           # Text vertically centred in a row of height `tall` starting at `top`.
           - def:
@@ -753,9 +755,10 @@
                 - if: { condition: { eq: [kind, 2] }, then: [{ set: [face, 0x2A1616FF] }, { set: [edge, 0x8A3D3DFF] }, { set: [ink, 0xFFB4AAFF] }] }
                 - if: { condition: { eq: [over, 1] }, then: [{ set: [edge, 0xE8C060FF] }] }
                 - call: [<.box, left, top, wide, tall, face, edge]
-                - decl: [label_w, f32, { call: [ui.measure_text, label] }]
+                - decl: [shown, string, { call: [vocab.lookup, label] }]
+                - decl: [label_w, f32, { call: [ui.measure_text, shown] }]
                 - decl: [line_h, f32, { call: [ui.text_height] }]
-                - call: [ui.draw_text, { +: [left, { /: [{ -: [wide, label_w] }, 2.0] }] }, { +: [top, { /: [{ -: [tall, line_h] }, 2.0] }] }, label, ink]
+                - call: [ui.draw_text, { +: [left, { /: [{ -: [wide, label_w] }, 2.0] }] }, { +: [top, { /: [{ -: [tall, line_h] }, 2.0] }] }, shown, ink]
                 - return: [{ call: [<.hit, left, top, wide, tall] }]
 
           # Width a button needs for `label`.
@@ -764,7 +767,7 @@
               args: [[label, string]]
               return: f32
               body:
-                - return: [{ +: [{ call: [ui.measure_text, label] }, 28.0] }]
+                - return: [{ +: [{ call: [ui.measure_text, { call: [vocab.lookup, label] }] }, 28.0] }]
 
           # A panel: background, border, and a small upper-case caption.
           - def:
@@ -775,7 +778,8 @@
                 - if:
                     condition: { gt: [caption.len, 0] }
                     then:
-                      - call: [<.text, { +: [left, 14.0] }, { +: [top, 12.0] }, { call: [caption.upper] }, 0x8796A8FF]
+                      - decl: [cap_t, string, { call: [vocab.lookup, caption] }]
+                      - call: [<.text, { +: [left, 14.0] }, { +: [top, 12.0] }, { call: [cap_t.upper] }, 0x8796A8FF]
 
           # A table header line (column captions in dim text, a rule below).
           - def:
@@ -904,10 +908,15 @@
                 - call: [<.row_text, 220.0, 0.0, 52.0, { -: [win_w, 600.0] }, crumb, 0x8796A8FF]
                 # the account, at the sidebar's foot and as a sign-out button
                 - decl: [foot, f32, { -: [side_h, 52.0] }]
+                # the language switch names the OTHER language, in that language
+                # (neither word is in the vocabulary, so it is never translated)
+                - decl: [other, string, "Deutsch"]
+                - if: { condition: { eq: [<.lang, 1] }, then: [{ set: [other, "English"] }] }
+                - if: { condition: { eq: [{ call: [<.button, 8.0, { -: [foot, 72.0] }, 184.0, 28.0, other, 0] }, 1] }, then: [{ call: [<.set_lang, { -: [1, <.lang] }] }] }
                 - if:
                     condition: { eq: [{ call: [<.store.signed_in] }, 1] }
                     then:
-                      - call: [<.text_fit, 24.0, { -: [foot, 26.0] }, 160.0, "Signed in as ${<.store.account}", 0x8796A8FF]
+                      - call: [<.text_fit, 24.0, { -: [foot, 26.0] }, 160.0, { call: [ui_fmt, "Signed in as {1}", <.store.account, ""] }, 0x8796A8FF]
                       - if: { condition: { eq: [{ call: [<.button, 8.0, foot, 184.0, 34.0, "Sign out", 2] }, 1] }, then: [{ call: [<.store.ask, "sign_out", ""] }] }
                     else:
                       - if:
@@ -926,9 +935,9 @@
                     condition: { eq: [<.store.browsing, 1] }
                     then:
                       - set: [<.crumb, "Artifacts / generic"]
-                      - if: { condition: { gt: [<.store.prefix.len, 0] }, then: [{ set: [<.crumb, "Artifacts / generic / ${<.store.prefix}"] }] }
+                      - if: { condition: { gt: [<.store.prefix.len, 0] }, then: [{ set: [<.crumb, { call: [ui_fmt, "Artifacts / generic / {1}", <.store.prefix, ""] }] }] }
                     else:
-                      - if: { condition: { gt: [<.store.project.len, 0] }, then: [{ set: [<.crumb, "Artifacts / exodus / ${<.store.project}"] }] }
+                      - if: { condition: { gt: [<.store.project.len, 0] }, then: [{ set: [<.crumb, { call: [ui_fmt, "Artifacts / exodus / {1}", <.store.project, ""] }] }] }
 
           - def:
               name: footer
@@ -942,7 +951,7 @@
                 - decl: [ink, i32, 0xDFE6EFFF]
                 - if: { condition: { or: [{ call: [msg.contains, "failed"] }, { call: [msg.contains, "ended"] }] }, then: [{ set: [ink, 0xFF8F80FF] }] }
                 - call: [<.row_text, 20.0, top, 30.0, { -: [win_w, 420.0] }, msg, ink]
-                - decl: [act, string, <.store.activity]
+                - decl: [act, string, { call: [vocab.lookup, <.store.activity] }]
                 - if:
                     condition: { gt: [act.len, 0] }
                     then:
@@ -986,7 +995,7 @@
                 - decl: [tile_w, f32, { /: [{ -: [wide, { "*": [gap, 3.0] }] }, 4.0] }]
                 - call: [<.tile, left, top, tile_w, "${<.store.projects.len}", "exodus projects", 0xE8C060FF]
                 - call: [<.tile, { +: [left, { +: [tile_w, gap] }] }, top, tile_w, <.store.kpi_files, "generic files", 0x8FC7FFFF]
-                - call: [<.tile, { +: [left, { "*": [{ +: [tile_w, gap] }, 2.0] }] }, top, tile_w, <.store.kpi_disk, "on disk (${<.store.kpi_blobs} blobs)", 0xDFE6EFFF]
+                - call: [<.tile, { +: [left, { "*": [{ +: [tile_w, gap] }, 2.0] }] }, top, tile_w, <.store.kpi_disk, { call: [ui_fmt, "on disk ({1} blobs)", <.store.kpi_blobs, ""] }, 0xDFE6EFFF]
                 - decl: [moving, i32, <.store.activity_lines.len]
                 - decl: [move_ink, i32, 0x66CC88FF]
                 - decl: [move_text, string, "idle"]
@@ -1068,7 +1077,7 @@
                 - if: { condition: { eq: [node.kind, 4] }, then: [{ set: [ink, 0xB8C2CFFF] }] }
                 - decl: [text_x, f32, { +: [left, { +: [indent, 34.0] }] }]
                 - call: [<.row_text, text_x, top, row_h, { -: [{ +: [left, wide] }, { +: [text_x, 60.0] }] }, node.label, ink]
-                - if: { condition: { gt: [node.note.len, 0] }, then: [{ call: [<.row_text, { -: [{ +: [left, wide] }, 56.0] }, top, row_h, 48.0, node.note, 0x8796A8FF] }] }
+                - if: { condition: { gt: [node.note.len, 0] }, then: [{ call: [<.row_text, { -: [{ +: [left, wide] }, 66.0] }, top, row_h, 62.0, node.note, 0x8796A8FF] }] }
                 - return: [{ call: [<.hit, left, top, wide, row_h] }]
 
           # The repositories as a tree (JFrog's artifact browser): exodus with
@@ -1412,11 +1421,11 @@
                 - call: [<.text, inner, { +: [hint_y, 92.0] }, "A repo bundles generic, OCI and exodus;", 0x5F6E80FF]
                 - call: [<.text, inner, { +: [hint_y, 112.0] }, "without settings: generic/, oci/, exodus/<name>.", 0x5F6E80FF]
                 - decl: [repos_line, string, <.store.repo_names]
-                - if: { condition: { eq: [repos_line.len, 0] }, then: [{ set: [repos_line, "none configured"] }] }
+                - if: { condition: { eq: [repos_line.len, 0] }, then: [{ set: [repos_line, { call: [vocab.lookup, "none configured"] }] }] }
                 - decl: [groups_line, string, <.store.group_names]
-                - if: { condition: { eq: [groups_line.len, 0] }, then: [{ set: [groups_line, "none"] }] }
-                - call: [<.text, inner, { +: [hint_y, 142.0] }, "Repos: ${repos_line}", 0x8FC7FFFF]
-                - call: [<.text, inner, { +: [hint_y, 164.0] }, "Groups: ${groups_line}", 0x8FC7FFFF]
+                - if: { condition: { eq: [groups_line.len, 0] }, then: [{ set: [groups_line, { call: [vocab.lookup, "none"] }] }] }
+                - call: [<.text, inner, { +: [hint_y, 142.0] }, { call: [ui_fmt, "Repos: {1}", repos_line, ""] }, 0x8FC7FFFF]
+                - call: [<.text, inner, { +: [hint_y, 164.0] }, { call: [ui_fmt, "Groups: {1}", groups_line, ""] }, 0x8FC7FFFF]
                 - call: [<.text, inner, { +: [hint_y, 186.0] }, "Define both under Settings (repos, roles).", 0x5F6E80FF]
 
           - def:
@@ -1573,6 +1582,30 @@
                 - set: [<.big_style, { call: [ui.label_style_new] }]
                 - if: { condition: { neq: [big, null] }, then: [{ call: [<.big_style.set_font, big] }] }
 
+          # The vocabulary is loaded once; the choice is kept in the browser
+          # (localStorage), so a reload keeps the language.
+          - def:
+              name: load_lang
+              static_off: ["str_cmp"]
+              body:
+                - decl: [langs, string, { call: [io.read_asset, "languages"] }]
+                - decl: [words, string, { call: [io.read_asset, "vocab"] }]
+                - if: { condition: { or: [{ eq: [langs.len, 0] }, { eq: [words.len, 0] }] }, then: [{ return: [] }] }
+                - decl: [loaded, i32, { call: [vocab.load, langs, words] }]
+                - if: { condition: { neq: [loaded, 0] }, then: [{ return: [] }] }
+                - decl: [kept, string, { call: [storage.get, "kontor.lang"] }]
+                - if: { condition: { and: [{ neq: [kept, null] }, { eq: [kept, "de"] }] }, then: [{ call: [<.set_lang, 1] }] }
+
+          - def:
+              name: set_lang
+              args: [[which, i32]]
+              body:
+                - set: [<.lang, which]
+                - call: [vocab.set_language, which]
+                - decl: [code, string, "en"]
+                - if: { condition: { eq: [which, 1] }, then: [{ set: [code, "de"] }] }
+                - call: [storage.set, "kontor.lang", code]
+
           # The browser loop (no engine.run: its callbacks are free functions
           # and would need a global anchor).  On wasm32 the sleep yields to the
           # browser (Asyncify), natively engine.swap paces the frame.
@@ -1587,6 +1620,7 @@
                 - call: [ui.init]
                 - call: [input.init, <.win]
                 - call: [<.setup_style]
+                - call: [<.load_lang]
                 - call: [<.store.start]
                 - decl: [web, i32, 0]
                 - if: { condition: { eq: [{ call: [engine.is_web] }, 1] }, then: [{ set: [web, 1] }] }

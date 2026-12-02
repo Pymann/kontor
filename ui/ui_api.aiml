@@ -162,3 +162,17 @@
       - [note, string]    # right-aligned: a count, "newest"
       - [action, string]  # what a click asks the store for
       - [arg, string]
+
+# ── language (aiml spec/44_8 vocab) ───────────────────────────────────────
+# The UI is written in English; ui/assets/vocab/vocab.json carries German.
+# `ui_fmt` translates a message with placeholders {1}, {2} as a whole, so the
+# translation can put the values where its grammar wants them.
+- def:
+    name: ui_fmt
+    args: [[key, string], [one, string], [two, string]]
+    return: string
+    body:
+      - decl: [out, string, { call: [vocab.lookup, key] }]
+      - set: [out, { call: [out.replace, "{1}", one] }]
+      - set: [out, { call: [out.replace, "{2}", two] }]
+      - return: [out]

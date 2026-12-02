@@ -7,6 +7,6 @@ exodus.local.json
 /ui/dist/
 /examples/license-demo/license-demo
 /examples/license-demo/out/
-# deploy.sh: private Schluessel und Pakete gehoeren nicht ins Repo
+# deploy.sh: private keys and packages do not belong in the repo
 tls/
 logs/
