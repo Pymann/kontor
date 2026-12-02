@@ -1677,4 +1677,4 @@
                 then:
                   - call: [<.registry.delete_manifest, xch, route]
                   - return: []
-            - call: [<.registry.fail, xch, 405, "UNSUPPORTED", "blobs are shared and not deleted individually"]
+            - call: [<.registry.delete_blob, xch, route]

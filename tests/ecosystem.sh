@@ -133,6 +133,57 @@ check "deleted tag gone" "$(status "$BASE/v2/demo/raw/manifests/latest")" "404"
 check "MANIFEST_UNKNOWN" "$(json "$WORK/body" "j['errors'][0]['code']")" "MANIFEST_UNKNOWN"
 check "v1 survives" "$(OUT=/dev/null status "$BASE/v2/demo/raw/manifests/v1")" "200"
 
+echo "registry: freeing blobs on delete"
+# blob <name> <content> <repo>: uploads, prints the digest
+blob() { printf '%s' "$2" > "$WORK/$1"; local d="sha256:$(sha "$WORK/$1")"; status -X POST --data-binary @"$WORK/$1" "$BASE/v2/$3/blobs/uploads/?digest=$d" > /dev/null; echo "$d"; }
+# manifest <file> <config> <layer>...: writes an image manifest
+manifest() { python3 - "$@" <<'PY'
+import json, sys
+f, cfg, *layers = sys.argv[1:]
+m = {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+     "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": cfg, "size": 1},
+     "layers": [{"mediaType": "application/vnd.oci.image.layer.v1.tar", "digest": d, "size": 1} for d in layers]}
+open(f, "w").write(json.dumps(m))
+PY
+}
+in_cas() { [ -f "$DATA/cas/${1:7:2}/${1#sha256:}" ] && echo yes || echo no; }
+GC1=$(blob gc1 '{"gc":"config one"}' gc/a); GL1=$(blob gl1 'layer only in image one' gc/a)
+GSH=$(blob gsh 'layer shared by both images' gc/a)
+GC2=$(blob gc2 '{"gc":"config two"}' gc/b)
+manifest "$WORK/gm1.json" "$GC1" "$GL1" "$GSH"; manifest "$WORK/gm2.json" "$GC2" "$GSH"
+GM1="sha256:$(sha "$WORK/gm1.json")"
+check "push image one" "$(status -X PUT -H "Content-Type: $MT" --data-binary @"$WORK/gm1.json" "$BASE/v2/gc/a/manifests/one")" "201"
+check "push image two (other repo)" "$(status -X PUT -H "Content-Type: $MT" --data-binary @"$WORK/gm2.json" "$BASE/v2/gc/b/manifests/two")" "201"
+check "DELETE referenced blob -> 409" "$(status -X DELETE "$BASE/v2/gc/a/blobs/$GL1")" "409"
+check "delete by tag frees nothing" "$(status -X DELETE "$BASE/v2/gc/a/manifests/one"; echo " $(hdr x-kontor-freed-bytes) $(in_cas "$GL1")")" "202  yes"
+check "re-tag image one" "$(status -X PUT -H "Content-Type: $MT" --data-binary @"$WORK/gm1.json" "$BASE/v2/gc/a/manifests/one")" "201"
+EXPECT=$(( $(stat -c%s "$WORK/gc1") + $(stat -c%s "$WORK/gl1") + $(stat -c%s "$WORK/gm1.json") ))
+check "delete image one by digest" "$(status -X DELETE "$BASE/v2/gc/a/manifests/$GM1")" "202"
+check "freed bytes: its config, layer and manifest" "$(hdr x-kontor-freed-bytes)" "$EXPECT"
+check "unshared blobs gone" "$(in_cas "$GC1") $(in_cas "$GL1") $(in_cas "$GM1")" "no no no"
+check "shared layer kept (image two)" "$(in_cas "$GSH") $(OUT=/dev/null status "$BASE/v2/gc/b/blobs/$GSH")" "yes 200"
+check "image two still pulls" "$(OUT=/dev/null status "$BASE/v2/gc/b/manifests/two")" "200"
+# A push in flight: its blob is uploaded, its manifest not yet there.
+GP=$(blob gp 'layer of a push in progress' gc/a)
+check "DELETE blob of a running push -> 409" "$(status -X DELETE "$BASE/v2/gc/a/blobs/$GP")" "409"
+# Same bytes as a stored image's layer, re-uploaded by another push while that image is deleted.
+GL3=$(blob gl3 'layer pushed twice' gc/a); GC3=$(blob gc3 '{"gc":"config three"}' gc/a)
+manifest "$WORK/gm3.json" "$GC3" "$GL3"; GM3="sha256:$(sha "$WORK/gm3.json")"
+status -X PUT -H "Content-Type: $MT" --data-binary @"$WORK/gm3.json" "$BASE/v2/gc/a/manifests/three" > /dev/null
+status -X PUT -H "Content-Type: $MT" --data-binary @"$WORK/gm3.json" "$BASE/v2/gc/a/manifests/three" > /dev/null
+check "HEAD of the layer by a second push" "$(status -I "$BASE/v2/gc/c/blobs/$GL3")" "200"
+check "delete image three" "$(status -X DELETE "$BASE/v2/gc/a/manifests/$GM3")" "202"
+check "layer the second push found is kept" "$(in_cas "$GL3")" "yes"
+manifest "$WORK/gm4.json" "$GC3" "$GL3"
+check "config re-uploaded by the second push" "$(blob gc3 '{"gc":"config three"}' gc/c > /dev/null; in_cas "$GC3")" "yes"
+check "second push completes" "$(status -X PUT -H "Content-Type: $MT" --data-binary @"$WORK/gm4.json" "$BASE/v2/gc/c/manifests/four")" "201"
+check "its manifest delete frees the layer now" "$(status -X DELETE "$BASE/v2/gc/c/manifests/sha256:$(sha "$WORK/gm4.json")" > /dev/null; in_cas "$GL3")" "no"
+# An orphan nothing refers to and no push uses (e.g. left from before a restart).
+printf 'orphan' > "$WORK/orphan"; GO="sha256:$(sha "$WORK/orphan")"
+mkdir -p "$DATA/cas/${GO:7:2}"; cp "$WORK/orphan" "$DATA/cas/${GO:7:2}/${GO#sha256:}"
+check "DELETE orphan blob -> 202" "$(status -X DELETE "$BASE/v2/gc/a/blobs/$GO"; echo " $(hdr x-kontor-freed-bytes) $(in_cas "$GO")")" "202 6 no"
+check "DELETE unknown blob -> 404" "$(status -X DELETE "$BASE/v2/gc/a/blobs/$GO")" "404"
+
 echo "registry: skopeo"
 if command -v skopeo > /dev/null; then
     python3 tests/fixtures/oci/make_layout.py image "$WORK/layout" > "$WORK/img.digest"

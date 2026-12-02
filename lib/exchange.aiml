@@ -81,6 +81,13 @@
             - decl: [inreq, http_request_handle, <.req]
             - return: [inreq.path]
 
+      - def:
+          name: method
+          return: string
+          body:
+            - decl: [inreq, http_request_handle, <.req]
+            - return: [inreq.method]
+
       # Body as text ("" when empty).  A spooled body (srv.set_spool) is read
       # from its temp file.
       - def:
