@@ -314,6 +314,16 @@ bytes, `Content-Type` = their `mediaType`, all referenced blobs must exist),
 `DELETE` of manifests and tags (right `delete`), `tags/list` and `_catalog`
 with `n`/`last` pagination and `Link`. Pushing a manifest emits `image.pushed`.
 
+Deleting a manifest **by digest** frees at once every blob it named (config,
+layers, the manifest itself) that nothing else refers to: no manifest in any
+repository, no exodus package, no generic file. The answer carries
+`X-Kontor-Freed-Bytes`. Deleting by tag removes only the tag. A push in
+progress keeps its blobs: a blob uploaded, mounted or found by `HEAD` counts
+as in use until a manifest naming it is pushed (at most one hour), so a
+concurrent push of the same bytes never loses a layer between upload and
+manifest. `DELETE /v2/<name>/blobs/<digest>` removes a single blob the same
+way: `202` when it was unreferenced, `409 DENIED` while something uses it.
+
 Blobs live in the same `cas/` as generic files and packages. Request bodies
 are spooled to `data/tmp/spool` by the server, never held in memory; an
 upload session grows by appending the spooled chunk to its file.
@@ -516,7 +526,8 @@ graph) runs under valgrind with 0 invalid accesses.
 - Only the newest version of each project is a graph node.
 - LDAP is asked on every Basic-authenticated request (no cache); SAML session
   tokens expire, but expired token files are not swept.
-- No garbage collection of unreferenced blobs after manifest deletes.
+- Blobs a push marked as in use (in memory) lose that mark on restart; the
+  retention sweep's 24 h grace still covers them.
 
 ## License
 
