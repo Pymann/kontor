@@ -1,0 +1,109 @@
+name: Upload probe
+
+# Lädt eine große Datei aus dem Netz, schiebt sie nach kontor, lädt sie
+# zurück, vergleicht die sha256 und löscht sie wieder (DELETE /generic/*).
+# Prüft, ob große Uploads am laufenden kontor durchgehen.
+#
+# Secrets (dieselben Namen wie in aiml, cosmos und ufo):
+#   KONTOR_URL    z. B. https://kontor.example.org (ohne / am Ende)
+#   KONTOR_TOKEN  Token mit den Rechten write, read und delete
+#   KONTOR_CA     optional: CA-Zertifikat (PEM), wenn kontor ein eigenes hat
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_url:
+        description: "Datei, die geladen wird (Standard: 1 GiB von Hetzners Speedtest)"
+        required: false
+        default: "https://fsn1-speed.hetzner.com/1GB.bin"
+      keep:
+        description: "Datei in kontor liegen lassen (nicht löschen)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: upload-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      KONTOR_URL: ${{ secrets.KONTOR_URL }}
+      KONTOR_TOKEN: ${{ secrets.KONTOR_TOKEN }}
+      KONTOR_CA: ${{ secrets.KONTOR_CA }}
+      SOURCE_URL: ${{ inputs.source_url }}
+      # Eigener Pfad pro Lauf, damit sich Läufe nicht in die Quere kommen.
+      PROBE_PATH: probe/upload-probe/${{ github.run_id }}-${{ github.run_attempt }}/probe.bin
+    steps:
+      - name: Check secrets
+        run: |
+          set -eu
+          if [ -z "${KONTOR_URL:-}" ] || [ -z "${KONTOR_TOKEN:-}" ]; then
+            echo "::error::Secrets KONTOR_URL und KONTOR_TOKEN fehlen (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          if [ -n "${KONTOR_CA:-}" ]; then
+            printf '%s\n' "$KONTOR_CA" > "$RUNNER_TEMP/kontor-ca.crt"
+            echo "KONTOR_CURL_CA=--cacert $RUNNER_TEMP/kontor-ca.crt" >> "$GITHUB_ENV"
+          fi
+          echo "KONTOR_BASE=${KONTOR_URL%/}" >> "$GITHUB_ENV"
+
+      - name: Download
+        run: |
+          set -eu
+          start=$(date +%s)
+          curl --silent --show-error --fail --location --retry 3 \
+               -o "$RUNNER_TEMP/probe.bin" "$SOURCE_URL"
+          size=$(stat -c%s "$RUNNER_TEMP/probe.bin")
+          sha=$(sha256sum "$RUNNER_TEMP/probe.bin" | cut -d' ' -f1)
+          echo "PROBE_SHA=$sha" >> "$GITHUB_ENV"
+          echo "PROBE_SIZE=$size" >> "$GITHUB_ENV"
+          echo "geladen: $size B in $(( $(date +%s) - start )) s, sha256 $sha"
+          df -h "$RUNNER_TEMP"
+
+      - name: Push to kontor
+        run: |
+          set -eu
+          # --fail-with-body: kontors Fehlertext (z. B. 507 Insufficient Storage
+          # oder 400 nach Zeitüberschreitung) steht wörtlich im Log.
+          curl --silent --show-error --fail-with-body --max-time 1800 ${KONTOR_CURL_CA:-} \
+               -H "Authorization: Bearer $KONTOR_TOKEN" \
+               -H "X-Checksum-Sha256: $PROBE_SHA" \
+               -w '\nHTTP %{http_code}, %{size_upload} B in %{time_total} s (%{speed_upload} B/s)\n' \
+               -X PUT -T "$RUNNER_TEMP/probe.bin" "$KONTOR_BASE/generic/$PROBE_PATH"
+
+      - name: Download from kontor and compare
+        run: |
+          set -eu
+          curl --silent --show-error --fail-with-body --max-time 1800 ${KONTOR_CURL_CA:-} \
+               -H "Authorization: Bearer $KONTOR_TOKEN" \
+               -w 'HTTP %{http_code}, %{size_download} B in %{time_total} s\n' \
+               -o "$RUNNER_TEMP/back.bin" "$KONTOR_BASE/generic/$PROBE_PATH"
+          back=$(sha256sum "$RUNNER_TEMP/back.bin" | cut -d' ' -f1)
+          if [ "$back" != "$PROBE_SHA" ]; then
+            echo "::error::sha256 weicht ab: $back statt $PROBE_SHA"
+            exit 1
+          fi
+          echo "Rückweg identisch ($PROBE_SIZE B)"
+
+      # Läuft auch, wenn ein Schritt davor scheiterte: ein halb geschriebener
+      # oder unvergleichbarer Upload soll nicht liegen bleiben.
+      - name: Delete from kontor
+        if: always() && !inputs.keep && env.KONTOR_BASE != ''
+        run: |
+          set -eu
+          code=$(curl --silent --show-error --max-time 300 ${KONTOR_CURL_CA:-} \
+                      -o "$RUNNER_TEMP/delete.out" -w '%{http_code}' \
+                      -H "Authorization: Bearer $KONTOR_TOKEN" \
+                      -X DELETE "$KONTOR_BASE/generic/$PROBE_PATH")
+          cat "$RUNNER_TEMP/delete.out" 2>/dev/null || true
+          case "$code" in
+            204) echo "gelöscht: generic/$PROBE_PATH" ;;
+            404) echo "nichts zu löschen (Upload kam nicht an)" ;;
+            *)   echo "::error::DELETE antwortete $code"; exit 1 ;;
+          esac
+          code=$(curl --silent ${KONTOR_CURL_CA:-} -o /dev/null -w '%{http_code}' \
+                      -H "Authorization: Bearer $KONTOR_TOKEN" "$KONTOR_BASE/generic/$PROBE_PATH")
+          [ "$code" = "404" ] || { echo "::error::nach dem Löschen noch abrufbar ($code)"; exit 1; }
