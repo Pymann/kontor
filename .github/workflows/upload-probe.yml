@@ -1,23 +1,31 @@
 name: Upload probe
 
-# Lädt eine große Datei aus dem Netz, schiebt sie nach kontor, lädt sie
+# Lädt große Dateien aus dem Netz, schiebt sie nach kontor (generic), lädt sie
 # zurück, vergleicht die sha256 und löscht sie wieder (DELETE /generic/*).
-# Prüft, ob große Uploads am laufenden kontor durchgehen.
+# Prüft, ob große Uploads am laufenden kontor durchgehen.  Dasselbe über
+# ufo und die OCI-Registry: Pymann/ufo, Workflow "Upload probe".
 #
 # Secrets (dieselben Namen wie in aiml, cosmos und ufo):
 #   KONTOR_URL    z. B. https://kontor.example.org (ohne / am Ende)
 #   KONTOR_TOKEN  Token mit den Rechten write, read und delete
 #   KONTOR_CA     optional: CA-Zertifikat (PEM), wenn kontor ein eigenes hat
+#
+# Über 1 GiB braucht der Server in kontor.yaml limits.max_body_mb (und
+# spool_max_mb, falls gesetzt) größer als die Datei, sonst kommt 413.
 
 on:
   workflow_dispatch:
     inputs:
-      source_url:
-        description: "Datei, die geladen wird (Standard: 1 GiB von Hetzners Speedtest)"
+      sizes_mib:
+        description: "Größen in MiB, durch Komma getrennt (jede ein eigener Lauf)"
         required: false
-        default: "https://fsn1-speed.hetzner.com/1GB.bin"
+        default: "1024,2048"
+      source_url:
+        description: "Quelle; geladen werden die ersten <Größe> Bytes (Standard: Hetzners 10-GB-Speedtest)"
+        required: false
+        default: "https://fsn1-speed.hetzner.com/10GB.bin"
       keep:
-        description: "Datei in kontor liegen lassen (nicht löschen)"
+        description: "Dateien in kontor liegen lassen (nicht löschen)"
         type: boolean
         default: false
 
@@ -27,15 +35,23 @@ concurrency:
 
 jobs:
   probe:
+    name: generic ${{ matrix.size_mib }} MiB
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      # Nacheinander: zwei große Uploads zugleich prüfen die Platte, nicht kontor.
+      max-parallel: 1
+      matrix:
+        size_mib: ${{ fromJSON(format('[{0}]', inputs.sizes_mib)) }}
     env:
       KONTOR_URL: ${{ secrets.KONTOR_URL }}
       KONTOR_TOKEN: ${{ secrets.KONTOR_TOKEN }}
       KONTOR_CA: ${{ secrets.KONTOR_CA }}
       SOURCE_URL: ${{ inputs.source_url }}
+      SIZE_MIB: ${{ matrix.size_mib }}
       # Eigener Pfad pro Lauf, damit sich Läufe nicht in die Quere kommen.
-      PROBE_PATH: probe/upload-probe/${{ github.run_id }}-${{ github.run_attempt }}/probe.bin
+      PROBE_PATH: probe/upload-probe/${{ github.run_id }}-${{ github.run_attempt }}/probe-${{ matrix.size_mib }}mib.bin
     steps:
       - name: Check secrets
         run: |
@@ -53,22 +69,31 @@ jobs:
       - name: Download
         run: |
           set -eu
+          bytes=$(( SIZE_MIB * 1048576 ))
           start=$(date +%s)
+          # Range-Anfrage; head -c schneidet ab, falls der Server sie ignoriert
+          # (curl endet dann mit 23, das ist hier kein Fehler).
+          set +e
           curl --silent --show-error --fail --location --retry 3 \
-               -o "$RUNNER_TEMP/probe.bin" "$SOURCE_URL"
+               -r "0-$(( bytes - 1 ))" "$SOURCE_URL" | head -c "$bytes" > "$RUNNER_TEMP/probe.bin"
+          rcs=("${PIPESTATUS[@]}")
+          set -e
+          if [ "${rcs[0]}" != 0 ] && [ "${rcs[0]}" != 23 ]; then
+            echo "::error::Download scheiterte (curl ${rcs[0]})"; exit 1
+          fi
           size=$(stat -c%s "$RUNNER_TEMP/probe.bin")
+          [ "$size" = "$bytes" ] || { echo "::error::nur $size von $bytes B geladen"; exit 1; }
           sha=$(sha256sum "$RUNNER_TEMP/probe.bin" | cut -d' ' -f1)
           echo "PROBE_SHA=$sha" >> "$GITHUB_ENV"
-          echo "PROBE_SIZE=$size" >> "$GITHUB_ENV"
           echo "geladen: $size B in $(( $(date +%s) - start )) s, sha256 $sha"
           df -h "$RUNNER_TEMP"
 
       - name: Push to kontor
         run: |
           set -eu
-          # --fail-with-body: kontors Fehlertext (z. B. 507 Insufficient Storage
-          # oder 400 nach Zeitüberschreitung) steht wörtlich im Log.
-          curl --silent --show-error --fail-with-body --max-time 1800 ${KONTOR_CURL_CA:-} \
+          # --fail-with-body: kontors Fehlertext (z. B. 413 Payload Too Large,
+          # 507 Insufficient Storage, 400 nach Zeitüberschreitung) steht wörtlich im Log.
+          curl --silent --show-error --fail-with-body --max-time 3600 ${KONTOR_CURL_CA:-} \
                -H "Authorization: Bearer $KONTOR_TOKEN" \
                -H "X-Checksum-Sha256: $PROBE_SHA" \
                -w '\nHTTP %{http_code}, %{size_upload} B in %{time_total} s (%{speed_upload} B/s)\n' \
@@ -77,7 +102,7 @@ jobs:
       - name: Download from kontor and compare
         run: |
           set -eu
-          curl --silent --show-error --fail-with-body --max-time 1800 ${KONTOR_CURL_CA:-} \
+          curl --silent --show-error --fail-with-body --max-time 3600 ${KONTOR_CURL_CA:-} \
                -H "Authorization: Bearer $KONTOR_TOKEN" \
                -w 'HTTP %{http_code}, %{size_download} B in %{time_total} s\n' \
                -o "$RUNNER_TEMP/back.bin" "$KONTOR_BASE/generic/$PROBE_PATH"
@@ -86,7 +111,7 @@ jobs:
             echo "::error::sha256 weicht ab: $back statt $PROBE_SHA"
             exit 1
           fi
-          echo "Rückweg identisch ($PROBE_SIZE B)"
+          echo "Rückweg identisch"
 
       # Läuft auch, wenn ein Schritt davor scheiterte: ein halb geschriebener
       # oder unvergleichbarer Upload soll nicht liegen bleiben.
@@ -100,7 +125,7 @@ jobs:
                       -X DELETE "$KONTOR_BASE/generic/$PROBE_PATH")
           cat "$RUNNER_TEMP/delete.out" 2>/dev/null || true
           case "$code" in
-            204) echo "gelöscht: generic/$PROBE_PATH" ;;
+            204) echo "gelöscht: generic/$PROBE_PATH (Blob sofort freigegeben)" ;;
             404) echo "nichts zu löschen (Upload kam nicht an)" ;;
             *)   echo "::error::DELETE antwortete $code"; exit 1 ;;
           esac
