@@ -85,7 +85,7 @@
             - while:
                 condition: { lt: [idx, lines.len] }
                 body:
-                  - decl: [line, string, { call: [lines.get, idx] }]
+                  - decl: [line, string, { at: [lines, idx] }]
                   # read_text trims the file, so a generic entry on the last
                   # line loses its empty version field: put it back.
                   - decl: [fields, list<string>, { call: [line.split, "\t"] }]
@@ -103,7 +103,7 @@
             - while:
                 condition: { lt: [idx, entries.len] }
                 body:
-                  - set: [text, "${text}${{ call: [entries.get, idx] }}\n"]
+                  - set: [text, "${text}${{ at: [entries, idx] }}\n"]
                   - set: [idx, { +: [idx, 1] }]
             - call: [kontor.store.write_text, <.data_dir, "${<.data_dir}/config", "protected.txt", text]
 
@@ -135,13 +135,13 @@
             - while:
                 condition: { lt: [idx, entries.len] }
                 body:
-                  - decl: [line, string, { call: [entries.get, idx] }]
+                  - decl: [line, string, { at: [entries, idx] }]
                   - decl: [fields, list<string>, { call: [line.split, "\t"] }]
-                  - decl: [prepo, string, { call: [fields.get, 0] }]
+                  - decl: [prepo, string, { at: [fields, 0] }]
                   - decl: [pname, string, ""]
                   - decl: [pver, string, ""]
-                  - if: { condition: { gt: [fields.len, 1] }, then: [{ set: [pname, { call: [fields.get, 1] }] }] }
-                  - if: { condition: { gt: [fields.len, 2] }, then: [{ set: [pver, { call: [fields.get, 2] }] }] }
+                  - if: { condition: { gt: [fields.len, 1] }, then: [{ set: [pname, { at: [fields, 1] }] }] }
+                  - if: { condition: { gt: [fields.len, 2] }, then: [{ set: [pver, { at: [fields, 2] }] }] }
                   - if: { condition: { gt: [out.len, 0] }, then: [{ set: [out, "${out},"] }] }
                   - set: [out, "${out}{\"repo\":${{ call: [kontor.text.json_str, prepo] }},\"name\":${{ call: [kontor.text.json_str, pname] }},\"version\":${{ call: [kontor.text.json_str, pver] }}}"]
                   - set: [idx, { +: [idx, 1] }]
@@ -162,13 +162,13 @@
             - while:
                 condition: { lt: [pidx, projects.len] }
                 body:
-                  - decl: [name, string, { call: [projects.get, pidx] }]
+                  - decl: [name, string, { at: [projects, pidx] }]
                   - decl: [vers, list<string>, { call: [catalog.versions, name] }]
                   - decl: [vidx, i32, 0]
                   - while:
                       condition: { lt: [vidx, vers.len] }
                       body:
-                        - decl: [version, string, { call: [vers.get, vidx] }]
+                        - decl: [version, string, { at: [vers, vidx] }]
                         - decl: [vdir, string, "${<.data_dir}/exodus/${name}/${version}"]
                         - decl: [vmeta, kontor.catalog.Meta, { call: [catalog.meta, vdir] }]
                         - decl: [bytes, i64, { call: [catalog.blob_bytes, { call: [kontor.store.read_text, "${vdir}/package.sha256"] }] }]
@@ -180,7 +180,7 @@
             - while:
                 condition: { lt: [gidx, gpaths.len] }
                 body:
-                  - decl: [rel, string, { call: [gpaths.get, gidx] }]
+                  - decl: [rel, string, { at: [gpaths, gidx] }]
                   - decl: [gdir, string, "${<.data_dir}/generic/${rel}"]
                   - decl: [gmeta, kontor.catalog.Meta, { call: [catalog.meta, gdir] }]
                   - decl: [gbytes, i64, { call: [catalog.blob_bytes, { call: [kontor.store.read_text, "${gdir}/blob.sha256"] }] }]
@@ -191,13 +191,13 @@
             - while:
                 condition: { lt: [nidx, graph.names.len] }
                 body:
-                  - decl: [lines, string, { call: [graph.deps.get, { call: [graph.names.get, nidx] }] }]
+                  - decl: [lines, string, { call: [graph.deps.get, { at: [graph.names, nidx] }] }]
                   - decl: [edges, list<string>, { call: [lines.split, "\n"] }]
                   - decl: [eidx, i32, 0]
                   - while:
                       condition: { lt: [eidx, edges.len] }
                       body:
-                        - decl: [edge, string, { call: [edges.get, eidx] }]
+                        - decl: [edge, string, { at: [edges, eidx] }]
                         - decl: [tab, i32, { call: [edge.index_of, "\t"] }]
                         - if:
                             condition: { gt: [tab, 0] }
@@ -210,14 +210,14 @@
             - while:
                 condition: { lt: [ridx, prot.len] }
                 body:
-                  - decl: [line, string, { call: [prot.get, ridx] }]
+                  - decl: [line, string, { at: [prot, ridx] }]
                   - decl: [pfields, list<string>, { call: [line.split, "\t"] }]
                   - decl: [pver, string, ""]
-                  - if: { condition: { gt: [pfields.len, 2] }, then: [{ set: [pver, { call: [pfields.get, 2] }] }] }
+                  - if: { condition: { gt: [pfields.len, 2] }, then: [{ set: [pver, { at: [pfields, 2] }] }] }
                   - if:
                       condition: { gt: [pfields.len, 1] }
                       then:
-                        - call: [planner.protect, { call: [pfields.get, 0] }, { call: [pfields.get, 1] }, pver]
+                        - call: [planner.protect, { at: [pfields, 0] }, { at: [pfields, 1] }, pver]
                   - set: [ridx, { +: [ridx, 1] }]
             - return: [planner]
 
@@ -250,12 +250,12 @@
             - while:
                 condition: { gt: [depth, 0] }
                 body:
-                  - decl: [rest, string, { call: [parts.get, 0] }]
+                  - decl: [rest, string, { at: [parts, 0] }]
                   - decl: [pidx, i32, 1]
                   - while:
                       condition: { lt: [pidx, depth] }
                       body:
-                        - set: [rest, "${rest}/${{ call: [parts.get, pidx] }}"]
+                        - set: [rest, "${rest}/${{ at: [parts, pidx] }}"]
                         - set: [pidx, { +: [pidx, 1] }]
                   - decl: [pdir, string, "${<.data_dir}/generic/${rest}"]
                   - decl: [psubs, list<string>, { call: [kontor.store.list_subdirs, pdir] }]
@@ -295,7 +295,7 @@
           body:
             - if: { condition: { neq: [digest.len, 64] }, then: [{ return: [0] }] }
             - decl: [refs, map<string:i32>, { call: [<.referenced] }]
-            - if: { condition: { eq: [{ call: [refs.contains, digest] }, 1] }, then: [{ return: [0] }] }
+            - if: { condition: { eq: [{ call: [refs.has, digest] }, 1] }, then: [{ return: [0] }] }
             - decl: [bpath, string, { call: [kontor.store.blob_path, <.data_dir, digest] }]
             - if: { condition: { not: [{ call: [io.exists, bpath] }] }, then: [{ return: [0] }] }
             - return: [{ call: [<.remove_blob, bpath] }]
@@ -325,13 +325,13 @@
             - while:
                 condition: { lt: [midx, more.len] }
                 body:
-                  - call: [found.push, { call: [more.get, midx] }]
+                  - call: [found.push, { at: [more, midx] }]
                   - set: [midx, { +: [midx, 1] }]
             - decl: [idx, i32, 0]
             - while:
                 condition: { lt: [idx, found.len] }
                 body:
-                  - call: [refs.put, { call: [kontor.store.read_text, { call: [found.get, idx] }] }, 1]
+                  - call: [refs.set, { call: [kontor.store.read_text, { at: [found, idx] }] }, 1]
                   - set: [idx, { +: [idx, 1] }]
             # OCI: tag files hold "sha256:<hex>", manifests/<hex> are names.
             - decl: [manifests, list<string>, []]
@@ -340,7 +340,7 @@
             - while:
                 condition: { lt: [idx, tags.len] }
                 body:
-                  - decl: [tagged, string, { call: [kontor.store.read_text, { call: [tags.get, idx] }] }]
+                  - decl: [tagged, string, { call: [kontor.store.read_text, { at: [tags, idx] }] }]
                   - if:
                       condition: { eq: [{ call: [tagged.starts_with, "sha256:"] }, 1] }
                       then:
@@ -351,15 +351,15 @@
             - while:
                 condition: { lt: [idx, members.len] }
                 body:
-                  - decl: [mpath, path, { call: [members.get, idx] }]
+                  - decl: [mpath, path, { at: [members, idx] }]
                   - call: [manifests.push, { call: [mpath.name] }]
                   - set: [idx, { +: [idx, 1] }]
             - set: [idx, 0]
             - while:
                 condition: { lt: [idx, manifests.len] }
                 body:
-                  - decl: [digest, string, { call: [manifests.get, idx] }]
-                  - call: [refs.put, digest, 1]
+                  - decl: [digest, string, { at: [manifests, idx] }]
+                  - call: [refs.set, digest, 1]
                   - decl: [bpath, string, { call: [kontor.store.blob_path, <.data_dir, digest] }]
                   - if:
                       condition: { call: [io.exists, bpath] }
@@ -370,8 +370,8 @@
                         - while:
                             condition: { lt: [ridx, mentioned.len] }
                             body:
-                              - decl: [ref_text, string, { call: [mentioned.get, ridx] }]
-                              - call: [refs.put, { call: [ref_text.substr, 7] }, 1]
+                              - decl: [ref_text, string, { at: [mentioned, ridx] }]
+                              - call: [refs.set, { call: [ref_text.substr, 7] }, 1]
                               - set: [ridx, { +: [ridx, 1] }]
                   - set: [idx, { +: [idx, 1] }]
             - return: [refs]
@@ -395,11 +395,11 @@
             - while:
                 condition: { lt: [idx, blobs.len] }
                 body:
-                  - decl: [bpath, string, { call: [blobs.get, idx] }]
+                  - decl: [bpath, string, { at: [blobs, idx] }]
                   - decl: [blob_file, path, bpath]
                   - decl: [digest, string, { call: [blob_file.name] }]
                   - if:
-                      condition: { and: [{ eq: [digest.len, 64] }, { eq: [{ call: [refs.contains, digest] }, 0] }] }
+                      condition: { and: [{ eq: [digest.len, 64] }, { eq: [{ call: [refs.has, digest] }, 0] }] }
                       then:
                         - decl: [mtime_s, i64, { call: [fsmeta.stat, bpath, 5] }]
                         - if:
@@ -443,7 +443,7 @@
             - while:
                 condition: { lt: [idx, files.len] }
                 body:
-                  - decl: [tpath, string, "${tdir}/${{ call: [files.get, idx] }}"]
+                  - decl: [tpath, string, "${tdir}/${{ at: [files, idx] }}"]
                   - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse_file, tpath] }]
                   - decl: [expires, string, { call: [yaml.scalar, { call: [yaml.get, { call: [yaml.root, doc] }, "expires_ms"] }] }]
                   - call: [yaml.free, doc]
@@ -472,7 +472,7 @@
             - while:
                 condition: { lt: [idx, extra] }
                 body:
-                  - call: [io.remove, "${rdir}/${{ call: [names.get, idx] }}"]
+                  - call: [io.remove, "${rdir}/${{ at: [names, idx] }}"]
                   - set: [idx, { +: [idx, 1] }]
 
       # Newest first.  Run ids start with the zero-padded start time, so
@@ -489,7 +489,7 @@
                 condition: { ge: [idx, 0] }
                 body:
                   - if: { condition: { gt: [out.len, 0] }, then: [{ set: [out, "${out},"] }] }
-                  - decl: [rfile, string, "${rdir}/${{ call: [names.get, idx] }}"]
+                  - decl: [rfile, string, "${rdir}/${{ at: [names, idx] }}"]
                   - set: [out, "${out}${{ call: [kontor.store.read_text, rfile] }}"]
                   - set: [idx, { -: [idx, 1] }]
             - return: ["{\"runs\":[${out}]}"]

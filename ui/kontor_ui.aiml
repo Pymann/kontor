@@ -161,7 +161,7 @@
                 - decl: [seq, ref<yaml_node>, { call: [yaml.get, root, "rights"] }]
                 - decl: [csv, string, ","]
                 - decl: [idx, i32, 0]
-                - decl: [count, i32, { call: [yaml.size, seq] }]
+                - decl: [count, i32, { call: [yaml.len, seq] }]
                 - while:
                     condition: { lt: [idx, count] }
                     body:
@@ -234,7 +234,7 @@
                 - set: [<.kpi_files, gen_files]
                 - call: [<.projects.clear]
                 - decl: [seq, ref<yaml_node>, { call: [yaml.get, root, "exodus"] }]
-                - decl: [count, i32, { call: [yaml.size, seq] }]
+                - decl: [count, i32, { call: [yaml.len, seq] }]
                 - decl: [idx, i32, 0]
                 - while:
                     condition: { lt: [idx, count] }
@@ -263,7 +263,7 @@
                 - decl: [ups, string, { call: [yaml.scalar, { call: [yaml.get, root, "uploads"] }] }]
                 - decl: [downs, string, { call: [yaml.scalar, { call: [yaml.get, root, "downloads"] }] }]
                 - decl: [seq, ref<yaml_node>, { call: [yaml.get, root, "transfers"] }]
-                - decl: [count, i32, { call: [yaml.size, seq] }]
+                - decl: [count, i32, { call: [yaml.len, seq] }]
                 - if:
                     condition: { eq: [count, 0] }
                     then:
@@ -314,7 +314,7 @@
                 - decl: [root, ptr<yaml_node>, { call: [yaml.root, doc] }]
                 - set: [<.install, { call: [yaml.scalar, { call: [yaml.get, root, "install"] }] }]
                 - decl: [seq, ref<yaml_node>, { call: [yaml.get, root, "versions"] }]
-                - decl: [count, i32, { call: [yaml.size, seq] }]
+                - decl: [count, i32, { call: [yaml.len, seq] }]
                 - decl: [idx, i32, 0]
                 - while:
                     condition: { lt: [idx, count] }
@@ -358,7 +358,7 @@
                 - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse, text] }]
                 - decl: [root, ptr<yaml_node>, { call: [yaml.root, doc] }]
                 - decl: [dseq, ref<yaml_node>, { call: [yaml.get, root, "dirs"] }]
-                - decl: [dcount, i32, { call: [yaml.size, dseq] }]
+                - decl: [dcount, i32, { call: [yaml.len, dseq] }]
                 - decl: [didx, i32, 0]
                 - while:
                     condition: { lt: [didx, dcount] }
@@ -366,7 +366,7 @@
                       - call: [<.dirs.push, { call: [yaml.scalar, { call: [yaml.item, dseq, didx] }] }]
                       - set: [didx, { +: [didx, 1] }]
                 - decl: [fseq, ref<yaml_node>, { call: [yaml.get, root, "items"] }]
-                - decl: [fcount, i32, { call: [yaml.size, fseq] }]
+                - decl: [fcount, i32, { call: [yaml.len, fseq] }]
                 - decl: [fidx, i32, 0]
                 - while:
                     condition: { lt: [fidx, fcount] }
@@ -390,7 +390,7 @@
                     condition: { lt: [idx, { -: [parts.len, 1] }] }
                     body:
                       - if: { condition: { gt: [upper.len, 0] }, then: [{ set: [upper, "${upper}/"] }] }
-                      - set: [upper, "${upper}${{ call: [parts.get, idx] }}"]
+                      - set: [upper, "${upper}${{ at: [parts, idx] }}"]
                       - set: [idx, { +: [idx, 1] }]
                 - call: [<.browse, upper]
 
@@ -405,7 +405,7 @@
                 - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse, text] }]
                 - decl: [root, ptr<yaml_node>, { call: [yaml.root, doc] }]
                 - decl: [seq, ref<yaml_node>, { call: [yaml.get, root, "users"] }]
-                - decl: [count, i32, { call: [yaml.size, seq] }]
+                - decl: [count, i32, { call: [yaml.len, seq] }]
                 - decl: [idx, i32, 0]
                 - while:
                     condition: { lt: [idx, count] }
@@ -413,7 +413,7 @@
                       - decl: [item, ref<yaml_node>, { call: [yaml.item, seq, idx] }]
                       - call: [<.users.push, { call: [yaml.scalar, { call: [yaml.get, item, "name"] }] }]
                       - decl: [rseq, ref<yaml_node>, { call: [yaml.get, item, "roles"] }]
-                      - decl: [rcount, i32, { call: [yaml.size, rseq] }]
+                      - decl: [rcount, i32, { call: [yaml.len, rseq] }]
                       - decl: [ridx, i32, 0]
                       - decl: [roles, string, ""]
                       - while:
@@ -453,7 +453,7 @@
                 - while:
                     condition: { lt: [idx, roles.len] }
                     body:
-                      - decl: [raw_role, string, { call: [roles.get, idx] }]
+                      - decl: [raw_role, string, { at: [roles, idx] }]
                       - decl: [role, string, { call: [raw_role.trim] }]
                       - if:
                           condition: { gt: [role.len, 0] }
@@ -511,7 +511,7 @@
                 - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse, text] }]
                 - decl: [root, ptr<yaml_node>, { call: [yaml.root, doc] }]
                 - decl: [seq, ref<yaml_node>, { call: [yaml.get, root, "runs"] }]
-                - decl: [count, i32, { call: [yaml.size, seq] }]
+                - decl: [count, i32, { call: [yaml.len, seq] }]
                 - decl: [idx, i32, 0]
                 - while:
                     condition: { lt: [idx, count] }
@@ -554,7 +554,7 @@
                 - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse, text] }]
                 - decl: [root, ptr<yaml_node>, { call: [yaml.root, doc] }]
                 - decl: [seq, ref<yaml_node>, { call: [yaml.get, root, "delete"] }]
-                - decl: [count, i32, { call: [yaml.size, seq] }]
+                - decl: [count, i32, { call: [yaml.len, seq] }]
                 - decl: [idx, i32, 0]
                 - while:
                     condition: { lt: [idx, count] }
@@ -1016,7 +1016,7 @@
                           condition: { and: [{ lt: [tidx, moving] }, { lt: [{ +: [trow_y, 22.0] }, { +: [body_top, strip_h] }] }] }
                           body:
                             - call: [<.dot, { +: [left, 16.0] }, { +: [trow_y, 6.0] }, 0xFFCC66FF]
-                            - call: [<.text_fit, { +: [left, 32.0] }, trow_y, { -: [wide, 48.0] }, { call: [<.store.activity_lines.get, tidx] }, 0xDFE6EFFF]
+                            - call: [<.text_fit, { +: [left, 32.0] }, trow_y, { -: [wide, 48.0] }, { at: [<.store.activity_lines, tidx] }, 0xDFE6EFFF]
                             - set: [trow_y, { +: [trow_y, 22.0] }]
                             - set: [tidx, { +: [tidx, 1] }]
                       - set: [body_top, { +: [body_top, { +: [strip_h, 12.0] }] }]
@@ -1105,7 +1105,7 @@
                       - while:
                           condition: { lt: [pidx, <.store.projects.len] }
                           body:
-                            - decl: [pname, string, { call: [<.store.projects.get, pidx] }]
+                            - decl: [pname, string, { at: [<.store.projects, pidx] }]
                             - decl: [proj, TreeNode]
                             - set: [proj.depth, 1]
                             - set: [proj.kind, 1]
@@ -1140,7 +1140,7 @@
                 - while:
                     condition: { and: [{ lt: [idx, nodes.len] }, { le: [{ +: [ypos, row_h] }, { +: [list_top, list_h] }] }] }
                     body:
-                      - decl: [node, TreeNode, { call: [nodes.get, idx] }]
+                      - decl: [node, TreeNode, { at: [nodes, idx] }]
                       - if:
                           condition: { and: [{ eq: [{ call: [<.tree_row, left, ypos, wide, node] }, 1] }, { gt: [node.action.len, 0] }] }
                           then: [{ call: [<.store.ask, node.action, node.arg] }]
@@ -1156,13 +1156,13 @@
                 - while:
                     condition: { lt: [vidx, <.store.versions.len] }
                     body:
-                      - decl: [vline, string, { call: [<.store.versions.get, vidx] }]
+                      - decl: [vline, string, { at: [<.store.versions, vidx] }]
                       - decl: [vparts, list<string>, { call: [vline.split, "   "] }]
                       - decl: [vnode, TreeNode]
                       - set: [vnode.depth, 2]
                       - set: [vnode.kind, 2]
                       - set: [vnode.open, -1]
-                      - if: { condition: { gt: [vparts.len, 0] }, then: [{ set: [vnode.label, { call: [vparts.get, 0] }] }] }
+                      - if: { condition: { gt: [vparts.len, 0] }, then: [{ set: [vnode.label, { at: [vparts, 0] }] }] }
                       - if: { condition: { eq: [vidx, 0] }, then: [{ set: [vnode.note, "newest"] }] }
                       - set: [vnode.action, "pick_version"]
                       - set: [vnode.arg, "${vidx}"]
@@ -1187,7 +1187,7 @@
                       - while:
                           condition: { lt: [sidx, parts.len] }
                           body:
-                            - decl: [part, string, { call: [parts.get, sidx] }]
+                            - decl: [part, string, { at: [parts, sidx] }]
                             - if: { condition: { gt: [walked.len, 0] }, then: [{ set: [walked, "${walked}/"] }] }
                             - set: [walked, "${walked}${part}"]
                             - decl: [step, TreeNode]
@@ -1206,7 +1206,7 @@
                 - while:
                     condition: { lt: [didx, <.store.dirs.len] }
                     body:
-                      - decl: [dir, string, { call: [<.store.dirs.get, didx] }]
+                      - decl: [dir, string, { at: [<.store.dirs, didx] }]
                       - decl: [shown, string, dir]
                       - if: { condition: { and: [{ gt: [base_len, 0] }, { gt: [dir.len, base_len] }] }, then: [{ set: [shown, { call: [dir.substr, { +: [base_len, 1] }] }] }] }
                       - decl: [folder, TreeNode]
@@ -1221,10 +1221,10 @@
                 - while:
                     condition: { lt: [fidx, <.store.files.len] }
                     body:
-                      - decl: [fline, string, { call: [<.store.files.get, fidx] }]
+                      - decl: [fline, string, { at: [<.store.files, fidx] }]
                       - decl: [fparts, list<string>, { call: [fline.split, "   "] }]
                       - decl: [fname, string, ""]
-                      - if: { condition: { gt: [fparts.len, 0] }, then: [{ set: [fname, { call: [fparts.get, 0] }] }] }
+                      - if: { condition: { gt: [fparts.len, 0] }, then: [{ set: [fname, { at: [fparts, 0] }] }] }
                       - if: { condition: { and: [{ gt: [base_len, 0] }, { gt: [fname.len, base_len] }] }, then: [{ set: [fname, { call: [fname.substr, { +: [base_len, 1] }] }] }] }
                       - decl: [leaf, TreeNode]
                       - set: [leaf.depth, depth]
@@ -1252,10 +1252,10 @@
                 - if:
                     condition: { and: [{ ge: [<.store.ver_pick, 0] }, { lt: [<.store.ver_pick, <.store.versions.len] }] }
                     then:
-                      - decl: [vline, string, { call: [<.store.versions.get, <.store.ver_pick] }]
+                      - decl: [vline, string, { at: [<.store.versions, <.store.ver_pick] }]
                       - decl: [vparts, list<string>, { call: [vline.split, "   "] }]
                       - decl: [vat, i32, { call: [cmd.index_of, "--version "] }]
-                      - if: { condition: { and: [{ ge: [vat, 0] }, { gt: [vparts.len, 0] }] }, then: [{ set: [cmd, "${{ call: [cmd.substr, 0, { +: [vat, 10] }] }}${{ call: [vparts.get, 0] }}"] }] }
+                      - if: { condition: { and: [{ ge: [vat, 0] }, { gt: [vparts.len, 0] }] }, then: [{ set: [cmd, "${{ call: [cmd.substr, 0, { +: [vat, 10] }] }}${{ at: [vparts, 0] }}"] }] }
                 - if:
                     condition: { gt: [<.store.install.len, 0] }
                     then:
@@ -1285,15 +1285,15 @@
                 - while:
                     condition: { and: [{ lt: [idx, count] }, { le: [{ +: [ypos, row_h] }, { +: [top, tall] }] }] }
                     body:
-                      - decl: [row_line, string, { call: [<.store.versions.get, idx] }]
+                      - decl: [row_line, string, { at: [<.store.versions, idx] }]
                       - decl: [parts, list<string>, { call: [row_line.split, "   "] }]
                       - decl: [ink, i32, 0xDFE6EFFF]
                       - if: { condition: { gt: [idx, 0] }, then: [{ set: [ink, 0xB8C2CFFF] }] }
                       - if: { condition: { eq: [idx, <.store.ver_pick] }, then: [{ call: [<.box, { +: [left, 14.0] }, ypos, { -: [wide, 28.0] }, row_h, 0x1B2638FF, 0x1B2638FF] }] }
                       - if: { condition: { eq: [{ call: [<.hit, { +: [left, 14.0] }, ypos, { -: [wide, 28.0] }, row_h] }, 1] }, then: [{ call: [<.store.ask, "pick_version", "${idx}"] }] }
-                      - if: { condition: { gt: [parts.len, 0] }, then: [{ call: [<.row_text, col_ver, ypos, row_h, { -: [col_size, { +: [col_ver, 12.0] }] }, { call: [parts.get, 0] }, ink] }] }
-                      - if: { condition: { gt: [parts.len, 1] }, then: [{ call: [<.row_text, col_size, ypos, row_h, { -: [col_who, { +: [col_size, 12.0] }] }, { call: [parts.get, 1] }, 0x8796A8FF] }] }
-                      - if: { condition: { gt: [parts.len, 2] }, then: [{ call: [<.row_text, col_who, ypos, row_h, { -: [{ +: [left, wide] }, { +: [col_who, 20.0] }] }, { call: [parts.get, 2] }, 0x8796A8FF] }] }
+                      - if: { condition: { gt: [parts.len, 0] }, then: [{ call: [<.row_text, col_ver, ypos, row_h, { -: [col_size, { +: [col_ver, 12.0] }] }, { at: [parts, 0] }, ink] }] }
+                      - if: { condition: { gt: [parts.len, 1] }, then: [{ call: [<.row_text, col_size, ypos, row_h, { -: [col_who, { +: [col_size, 12.0] }] }, { at: [parts, 1] }, 0x8796A8FF] }] }
+                      - if: { condition: { gt: [parts.len, 2] }, then: [{ call: [<.row_text, col_who, ypos, row_h, { -: [{ +: [left, wide] }, { +: [col_who, 20.0] }] }, { at: [parts, 2] }, 0x8796A8FF] }] }
                       - if: { condition: { eq: [idx, 0] }, then: [{ call: [<.text, { -: [{ +: [left, wide] }, 80.0] }, { +: [ypos, 7.0] }, "newest", 0x66CC88FF] }] }
                       - set: [ypos, { +: [ypos, row_h] }]
                       - call: [<.rule, { +: [left, 14.0] }, ypos, { -: [wide, 28.0] }]
@@ -1332,7 +1332,7 @@
                       - if:
                           condition: { lt: [idx, dirs] }
                           then:
-                            - decl: [dir, string, { call: [<.store.dirs.get, idx] }]
+                            - decl: [dir, string, { at: [<.store.dirs, idx] }]
                             - if: { condition: { eq: [{ call: [<.hover, left, ypos, wide, row_h] }, 1] }, then: [{ call: [<.fill, { +: [left, 6.0] }, ypos, { -: [wide, 12.0] }, row_h, 0x16202EFF] }] }
                             # the entry is the whole prefix; the row shows its last part
                             - decl: [shown, string, dir]
@@ -1341,14 +1341,14 @@
                             - call: [<.row_text, { +: [left, 20.0] }, ypos, row_h, { -: [wide, 40.0] }, "${shown}/", 0x8FC7FFFF]
                             - if: { condition: { eq: [{ call: [<.hit, left, ypos, wide, row_h] }, 1] }, then: [{ call: [<.store.ask, "browse", dir] }] }
                           else:
-                            - decl: [row_line, string, { call: [<.store.files.get, { -: [idx, dirs] }] }]
+                            - decl: [row_line, string, { at: [<.store.files, { -: [idx, dirs] }] }]
                             - decl: [parts, list<string>, { call: [row_line.split, "   "] }]
                             - decl: [fname, string, ""]
-                            - if: { condition: { gt: [parts.len, 0] }, then: [{ set: [fname, { call: [parts.get, 0] }] }] }
+                            - if: { condition: { gt: [parts.len, 0] }, then: [{ set: [fname, { at: [parts, 0] }] }] }
                             - decl: [base_len, i32, <.store.prefix.len]
                             - if: { condition: { and: [{ gt: [base_len, 0] }, { gt: [fname.len, base_len] }] }, then: [{ set: [fname, { call: [fname.substr, { +: [base_len, 1] }] }] }] }
                             - call: [<.row_text, { +: [left, 20.0] }, ypos, row_h, { -: [col_size, { +: [left, 32.0] }] }, fname, 0xDFE6EFFF]
-                            - if: { condition: { gt: [parts.len, 1] }, then: [{ call: [<.row_text, col_size, ypos, row_h, { -: [{ +: [left, wide] }, { +: [col_size, 20.0] }] }, { call: [parts.get, 1] }, 0x8796A8FF] }] }
+                            - if: { condition: { gt: [parts.len, 1] }, then: [{ call: [<.row_text, col_size, ypos, row_h, { -: [{ +: [left, wide] }, { +: [col_size, 20.0] }] }, { at: [parts, 1] }, 0x8796A8FF] }] }
                       - set: [ypos, { +: [ypos, row_h] }]
                       - call: [<.rule, { +: [left, 14.0] }, ypos, { -: [wide, 28.0] }]
                       - set: [idx, { +: [idx, 1] }]
@@ -1378,8 +1378,8 @@
                 - while:
                     condition: { and: [{ lt: [idx, count] }, { le: [{ +: [ypos, row_h] }, { +: [top, tall] }] }] }
                     body:
-                      - decl: [name, string, { call: [<.store.users.get, idx] }]
-                      - decl: [roles, string, { call: [<.store.user_roles.get, idx] }]
+                      - decl: [name, string, { at: [<.store.users, idx] }]
+                      - decl: [roles, string, { at: [<.store.user_roles, idx] }]
                       - call: [<.row_text, { +: [left, 20.0] }, ypos, row_h, { -: [col_roles, { +: [left, 32.0] }] }, name, 0xDFE6EFFF]
                       - call: [<.row_text, col_roles, ypos, row_h, { -: [col_act, { +: [col_roles, 12.0] }] }, roles, 0x8FC7FFFF]
                       - if:
@@ -1458,7 +1458,7 @@
                     condition: { and: [{ lt: [pidx, pcount] }, { le: [{ +: [ypos, 26.0] }, { +: [top, tall] }] }] }
                     body:
                       - call: [<.dot, inner, { +: [ypos, 6.0] }, 0xDD6655FF]
-                      - call: [<.text_fit, { +: [inner, 16.0] }, ypos, { -: [inner_w, 16.0] }, { call: [<.store.preview.get, pidx] }, 0xDFE6EFFF]
+                      - call: [<.text_fit, { +: [inner, 16.0] }, ypos, { -: [inner_w, 16.0] }, { at: [<.store.preview, pidx] }, 0xDFE6EFFF]
                       - set: [ypos, { +: [ypos, 26.0] }]
                       - set: [pidx, { +: [pidx, 1] }]
                 # the runs
@@ -1478,11 +1478,11 @@
                 - while:
                     condition: { and: [{ lt: [ridx, rcount] }, { le: [{ +: [run_y, 30.0] }, { +: [top, tall] }] }] }
                     body:
-                      - decl: [row_line, string, { call: [<.store.runs.get, ridx] }]
+                      - decl: [row_line, string, { at: [<.store.runs, ridx] }]
                       - decl: [parts, list<string>, { call: [row_line.split, "   "] }]
-                      - if: { condition: { gt: [parts.len, 0] }, then: [{ call: [<.row_text, { +: [run_left, 20.0] }, run_y, 30.0, { -: [col_trig, { +: [run_left, 32.0] }] }, { call: [parts.get, 0] }, 0xDFE6EFFF] }] }
-                      - if: { condition: { gt: [parts.len, 1] }, then: [{ call: [<.row_text, col_trig, run_y, 30.0, { -: [col_del, { +: [col_trig, 12.0] }] }, { call: [parts.get, 1] }, 0x8796A8FF] }] }
-                      - if: { condition: { gt: [parts.len, 2] }, then: [{ call: [<.row_text, col_del, run_y, 30.0, { -: [{ +: [run_left, half] }, { +: [col_del, 20.0] }] }, { call: [parts.get, 2] }, 0x8796A8FF] }] }
+                      - if: { condition: { gt: [parts.len, 0] }, then: [{ call: [<.row_text, { +: [run_left, 20.0] }, run_y, 30.0, { -: [col_trig, { +: [run_left, 32.0] }] }, { at: [parts, 0] }, 0xDFE6EFFF] }] }
+                      - if: { condition: { gt: [parts.len, 1] }, then: [{ call: [<.row_text, col_trig, run_y, 30.0, { -: [col_del, { +: [col_trig, 12.0] }] }, { at: [parts, 1] }, 0x8796A8FF] }] }
+                      - if: { condition: { gt: [parts.len, 2] }, then: [{ call: [<.row_text, col_del, run_y, 30.0, { -: [{ +: [run_left, half] }, { +: [col_del, 20.0] }] }, { at: [parts, 2] }, 0x8796A8FF] }] }
                       - set: [run_y, { +: [run_y, 30.0] }]
                       - call: [<.rule, { +: [run_left, 14.0] }, run_y, { -: [half, 28.0] }]
                       - set: [ridx, { +: [ridx, 1] }]

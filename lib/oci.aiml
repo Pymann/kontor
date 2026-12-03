@@ -81,7 +81,7 @@
           condition: { lt: [idx, comps.len] }
           body:
             - if:
-                condition: { eq: [{ call: [kontor.oci.valid_component, { call: [comps.get, idx] }] }, 0] }
+                condition: { eq: [{ call: [kontor.oci.valid_component, { at: [comps, idx] }] }, 0] }
                 then:
                   - return: [0]
             - set: [idx, { +: [idx, 1] }]
@@ -170,16 +170,16 @@
       - decl: [count, i32, parts.len]
       # parts[0] = "", parts[1] = "v2"
       - if:
-          condition: { or: [{ lt: [count, 3] }, { eq: [{ call: [kontor.oci.is_word, { call: [parts.get, 1] }, "v2"] }, 0] }] }
+          condition: { or: [{ lt: [count, 3] }, { eq: [{ call: [kontor.oci.is_word, { at: [parts, 1] }, "v2"] }, 0] }] }
           then:
             - return: [route]
       - if:
-          condition: { and: [{ eq: [count, 3] }, { eq: [{ call: [kontor.oci.is_word, { call: [parts.get, 2] }, ""] }, 1] }] }
+          condition: { and: [{ eq: [count, 3] }, { eq: [{ call: [kontor.oci.is_word, { at: [parts, 2] }, ""] }, 1] }] }
           then:
             - set: [route.kind, 1]
             - return: [route]
       - if:
-          condition: { and: [{ eq: [count, 3] }, { eq: [{ call: [kontor.oci.is_word, { call: [parts.get, 2] }, "_catalog"] }, 1] }] }
+          condition: { and: [{ eq: [count, 3] }, { eq: [{ call: [kontor.oci.is_word, { at: [parts, 2] }, "_catalog"] }, 1] }] }
           then:
             - set: [route.kind, 2]
             - return: [route]
@@ -187,9 +187,9 @@
           condition: { lt: [count, 5] }
           then:
             - return: [route]
-      - decl: [last, string, { call: [parts.get, { -: [count, 1] }] }]
-      - decl: [second, string, { call: [parts.get, { -: [count, 2] }] }]
-      - decl: [third, string, { call: [parts.get, { -: [count, 3] }] }]
+      - decl: [last, string, { at: [parts, { -: [count, 1] }] }]
+      - decl: [second, string, { at: [parts, { -: [count, 2] }] }]
+      - decl: [third, string, { at: [parts, { -: [count, 3] }] }]
       - decl: [name_end, i32, 0]
       - if:
           condition: { and: [{ eq: [{ call: [kontor.oci.is_word, second, "tags"] }, 1] }, { eq: [{ call: [kontor.oci.is_word, last, "list"] }, 1] }] }
@@ -231,7 +231,7 @@
                 condition: { gt: [repo.len, 0] }
                 then:
                   - set: [repo, "${repo}/"]
-            - set: [repo, "${repo}${{ call: [parts.get, idx] }}"]
+            - set: [repo, "${repo}${{ at: [parts, idx] }}"]
             - set: [idx, { +: [idx, 1] }]
       - if:
           condition: { eq: [{ call: [kontor.oci.valid_name, repo] }, 0] }
@@ -259,14 +259,14 @@
           name: mark_pending
           args: [[hex, string]]
           body:
-            - call: [<.pending.put, hex, { call: [time.now] }]
+            - call: [<.pending.set, hex, { call: [time.now] }]
 
       - def:
           name: is_pending
           args: [[hex, string]]
           return: i32
           body:
-            - if: { condition: { eq: [{ call: [<.pending.contains, hex] }, 0] }, then: [{ return: [0] }] }
+            - if: { condition: { eq: [{ call: [<.pending.has, hex] }, 0] }, then: [{ return: [0] }] }
             - decl: [since, i64, { call: [<.pending.get, hex] }]
             - if: { condition: { lt: [{ -: [{ call: [time.now] }, since] }, <.pending_ttl_ms] }, then: [{ return: [1] }] }
             - return: [0]
@@ -287,7 +287,7 @@
             - while:
                 condition: { lt: [idx, mentioned.len] }
                 body:
-                  - decl: [ref_text, string, { call: [mentioned.get, idx] }]
+                  - decl: [ref_text, string, { at: [mentioned, idx] }]
                   - call: [out.push, { call: [ref_text.substr, 7] }]
                   - set: [idx, { +: [idx, 1] }]
             - return: [out]
@@ -309,10 +309,10 @@
             - while:
                 condition: { lt: [idx, candidates.len] }
                 body:
-                  - decl: [hex, string, { call: [candidates.get, idx] }]
+                  - decl: [hex, string, { at: [candidates, idx] }]
                   - decl: [bpath, string, { call: [kontor.store.blob_path, <.data_dir, hex] }]
                   - if:
-                      condition: { and: [{ eq: [{ call: [refs.contains, hex] }, 0] }, { eq: [{ call: [<.is_pending, hex] }, 0] }, { call: [io.exists, bpath] }] }
+                      condition: { and: [{ eq: [{ call: [refs.has, hex] }, 0] }, { eq: [{ call: [<.is_pending, hex] }, 0] }, { call: [io.exists, bpath] }] }
                       then:
                         - set: [freed, { +: [freed, { call: [io.file_size, bpath] }] }]
                         - call: [io.remove, bpath]
@@ -362,7 +362,7 @@
             - while:
                 condition: { lt: [midx, mans.len] }
                 body:
-                  - decl: [mpath, string, { call: [kontor.store.blob_path, <.data_dir, { call: [mans.get, midx] }] }]
+                  - decl: [mpath, string, { call: [kontor.store.blob_path, <.data_dir, { at: [mans, midx] }] }]
                   - if:
                       condition: { call: [io.exists, mpath] }
                       then:
@@ -371,7 +371,7 @@
                         - decl: [found, i32, 0]
                         - if: { condition: { eq: [{ call: [yaml.scalar, { call: [yaml.get, { call: [yaml.get, root, "config"] }, "digest"] }] }, want] }, then: [{ set: [found, 1] }] }
                         - decl: [layers, ref<yaml_node>, { call: [yaml.get, root, "layers"] }]
-                        - decl: [lcount, i32, { call: [yaml.size, layers] }]
+                        - decl: [lcount, i32, { call: [yaml.len, layers] }]
                         - decl: [lidx, i32, 0]
                         - while:
                             condition: { and: [{ eq: [found, 0] }, { lt: [lidx, lcount] }] }
@@ -739,7 +739,7 @@
                       then:
                         - set: [missing, config_digest]
             - decl: [layers, ref<yaml_node>, { call: [yaml.get, root, "layers"] }]
-            - decl: [lcount, i32, { call: [yaml.size, layers] }]
+            - decl: [lcount, i32, { call: [yaml.len, layers] }]
             - decl: [lidx, i32, 0]
             - while:
                 condition: { lt: [lidx, lcount] }
@@ -751,7 +751,7 @@
                         - set: [missing, "${missing},${ldigest}"]
                   - set: [lidx, { +: [lidx, 1] }]
             - decl: [children, ref<yaml_node>, { call: [yaml.get, root, "manifests"] }]
-            - decl: [ccount, i32, { call: [yaml.size, children] }]
+            - decl: [ccount, i32, { call: [yaml.len, children] }]
             - decl: [cidx, i32, 0]
             - while:
                 condition: { lt: [cidx, ccount] }
@@ -855,7 +855,7 @@
             - while:
                 condition: { lt: [nidx, named.len] }
                 body:
-                  - call: [<.pending.put, { call: [named.get, nidx] }, long_ago]
+                  - call: [<.pending.set, { at: [named, nidx] }, long_ago]
                   - set: [nidx, { +: [nidx, 1] }]
             - call: [log.info, "oci PUT ${route.repo}:${route.ref} → ${digest}"]
             - call: [xch.set_header, "location", "/v2/${route.repo}/manifests/${digest}"]
@@ -895,7 +895,7 @@
             - while:
                 condition: { lt: [tidx, tags.len] }
                 body:
-                  - decl: [tag, string, { call: [tags.get, tidx] }]
+                  - decl: [tag, string, { at: [tags, tidx] }]
                   - if:
                       condition: { eq: [{ call: [kontor.store.read_text, "${dir}/tags/${tag}"] }, route.ref] }
                       then:
@@ -928,7 +928,7 @@
             - while:
                 condition: { lt: [idx, items.len] }
                 body:
-                  - decl: [item, string, { call: [items.get, idx] }]
+                  - decl: [item, string, { at: [items, idx] }]
                   - if:
                       condition: { or: [{ eq: [last.len, 0] }, { gt: [item, last] }] }
                       then:
@@ -942,7 +942,7 @@
             - if:
                 condition: { and: [{ eq: [more, 1] }, { gt: [page.len, 0] }] }
                 then:
-                  - decl: [tail, string, { call: [page.get, { -: [page.len, 1] }] }]
+                  - decl: [tail, string, { at: [page, { -: [page.len, 1] }] }]
                   - call: [xch.set_header, "link", "<${link_base}?n=${limit}&last=${tail}>; rel=\"next\""]
             - return: [{ call: [kontor.text.json_list, page] }]
 
@@ -970,7 +970,7 @@
             - while:
                 condition: { lt: [idx, dirs.len] }
                 body:
-                  - decl: [enc, string, { call: [dirs.get, idx] }]
+                  - decl: [enc, string, { at: [dirs, idx] }]
                   - call: [out.push, { call: [enc.replace, "+", "/"] }]
                   - set: [idx, { +: [idx, 1] }]
             - call: [out.sort]

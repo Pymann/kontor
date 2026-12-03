@@ -30,7 +30,7 @@
           condition: { or: [{ lt: [attempt, 1] }, { gt: [attempt, steps.len] }] }
           then:
             - return: [-1]
-      - return: [{ call: [steps.get, { -: [attempt, 1] }] }]
+      - return: [{ at: [steps, { -: [attempt, 1] }] }]
 
 - class:
     name: WebhookHub
@@ -111,7 +111,7 @@
             - while:
                 condition: { lt: [idx, ids.len] }
                 body:
-                  - decl: [sub_id, string, { call: [ids.get, idx] }]
+                  - decl: [sub_id, string, { at: [ids, idx] }]
                   - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse_file, { call: [<.sub_path, sub_id] }] }]
                   - decl: [root, ptr<yaml_node>, { call: [yaml.root, doc] }]
                   - decl: [target, string, { call: [yaml.scalar, { call: [yaml.get, root, "url"] }] }]
@@ -155,7 +155,7 @@
             - while:
                 condition: { lt: [idx, ids.len] }
                 body:
-                  - decl: [sub_id, string, { call: [ids.get, idx] }]
+                  - decl: [sub_id, string, { at: [ids, idx] }]
                   - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse_file, { call: [<.sub_path, sub_id] }] }]
                   - decl: [events_csv, string, { call: [kontor.auth.seq_csv, { call: [yaml.get, { call: [yaml.root, doc] }, "events"] }] }]
                   - call: [yaml.free, doc]
@@ -188,7 +188,7 @@
             - while:
                 condition: { lt: [idx, files.len] }
                 body:
-                  - decl: [name, string, { call: [files.get, idx] }]
+                  - decl: [name, string, { at: [files, idx] }]
                   - if:
                       condition: { eq: [{ call: [name.ends_with, ".body"] }, 0] }
                       then:
@@ -233,11 +233,11 @@
             - decl: [dest, url, { call: [http.parse_url, target] }]
             - decl: [client, http_client_handle, { call: [http.new_request, "POST", dest] }]
             - decl: [signature, string, { call: [hash.hmac_sha256, secret, payload] }]
-            - call: [client.headers.put, "Content-Type", "application/json"]
-            - call: [client.headers.put, "X-Kontor-Event", event]
-            - call: [client.headers.put, "X-Kontor-Delivery", delivery]
-            - call: [client.headers.put, "X-Kontor-Signature-256", "sha256=${signature}"]
-            - call: [client.headers.put, "User-Agent", "kontor-webhooks/1"]
+            - call: [client.headers.set, "Content-Type", "application/json"]
+            - call: [client.headers.set, "X-Kontor-Event", event]
+            - call: [client.headers.set, "X-Kontor-Delivery", delivery]
+            - call: [client.headers.set, "X-Kontor-Signature-256", "sha256=${signature}"]
+            - call: [client.headers.set, "User-Agent", "kontor-webhooks/1"]
             - set: [client.body, payload]
             - set: [client.timeout, 10000]
             - decl: [answer, http_response_handle, { call: [client.send] }]
@@ -263,7 +263,7 @@
             - while:
                 condition: { lt: [idx, files.len] }
                 body:
-                  - decl: [delivery, string, { call: [files.get, idx] }]
+                  - decl: [delivery, string, { at: [files, idx] }]
                   - decl: [qpath, string, "${queue_dir}/${delivery}"]
                   - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse_file, qpath] }]
                   - decl: [root, ptr<yaml_node>, { call: [yaml.root, doc] }]

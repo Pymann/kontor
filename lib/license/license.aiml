@@ -74,7 +74,7 @@
     body:
       - decl: [envm, map<string:string>, sys.env]
       - if:
-          condition: { call: [envm.contains, name] }
+          condition: { call: [envm.has, name] }
           then:
             - decl: [value, string, { call: [envm.get, name] }]
             - decl: [trimmed, string, { call: [value.trim] }]
@@ -108,7 +108,7 @@
       - while:
           condition: { and: [{ lt: [idx, sources.len] }, { eq: [ident.len, 0] }] }
           body:
-            - decl: [src, string, { call: [sources.get, idx] }]
+            - decl: [src, string, { at: [sources, idx] }]
             - if:
                 condition: { call: [io.exists, src] }
                 then:
@@ -131,7 +131,7 @@
       - while:
           condition: { lt: [idx, files.len] }
           body:
-            - decl: [one, string, { call: [files.get, idx] }]
+            - decl: [one, string, { at: [files, idx] }]
             - if:
                 condition: { call: [io.exists, one] }
                 then:
@@ -185,7 +185,7 @@
       - decl: [issued_txt, string, { call: [yaml.scalar, { call: [yaml.get, root, "issued_ms"] }] }]
       - decl: [has_product, i32, 0]
       - decl: [products, ref<yaml_node>, { call: [yaml.get, root, "products"] }]
-      - decl: [count, i32, { call: [yaml.size, products] }]
+      - decl: [count, i32, { call: [yaml.len, products] }]
       - decl: [idx, i32, 0]
       - while:
           condition: { lt: [idx, count] }
@@ -272,9 +272,9 @@
       - decl: [body, string, "{\"product\":${{ call: [kontor.text.json_str, vendor.product] }},\"version\":${{ call: [kontor.text.json_str, vendor.version] }},\"machine\":${{ call: [kontor.text.json_str, machine] }}}"]
       - decl: [dest, url, { call: [http.parse_url, "${server}/api/v1/license/check"] }]
       - decl: [client, http_client_handle, { call: [http.new_request, "POST", dest] }]
-      - call: [client.headers.put, "Content-Type", "application/json"]
-      - call: [client.headers.put, "Authorization", "Bearer ${key}"]
-      - call: [client.headers.put, "User-Agent", "kontor-license/1 ${vendor.product}/${vendor.version}"]
+      - call: [client.headers.set, "Content-Type", "application/json"]
+      - call: [client.headers.set, "Authorization", "Bearer ${key}"]
+      - call: [client.headers.set, "User-Agent", "kontor-license/1 ${vendor.product}/${vendor.version}"]
       - set: [client.body, body]
       - set: [client.timeout, vendor.timeout_ms]
       - set: [client.max_redirects, 0]
@@ -287,9 +287,9 @@
       - if: { condition: { eq: [text, null] }, then: [{ set: [text, ""] }] }
       - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse, text] }]
       - decl: [root, ref<yaml_node>, { call: [yaml.root, doc] }]
-      - call: [answer.put, "lease", { call: [yaml.scalar, { call: [yaml.get, root, "lease"] }] }]
-      - call: [answer.put, "code", { call: [yaml.scalar, { call: [yaml.get, root, "code"] }] }]
-      - call: [answer.put, "error", { call: [yaml.scalar, { call: [yaml.get, root, "error"] }] }]
+      - call: [answer.set, "lease", { call: [yaml.scalar, { call: [yaml.get, root, "lease"] }] }]
+      - call: [answer.set, "code", { call: [yaml.scalar, { call: [yaml.get, root, "code"] }] }]
+      - call: [answer.set, "error", { call: [yaml.scalar, { call: [yaml.get, root, "error"] }] }]
       - call: [yaml.free, doc]
       - return: [code]
 

@@ -72,7 +72,7 @@
       - print: ["a session handed over in the fragment (FW-21)"]
       - decl: [handed, ptr<KontorUi>, { new: KontorUi }]
       - set: [handed.api.base, given]
-      - call: [storage.session_remove, "kontor.session"]
+      - call: [storage.session_delete, "kontor.session"]
       - call: [storage.set_hash, "token=${app.api.token_id}:${app.api.token}"]
       - call: [handed.store.start]
       - call: [tally.check, "signed in from the fragment", handed.store.account, "ops"]
@@ -81,11 +81,11 @@
 
       - print: ["overview (FW-30, FW-31)"]
       - call: [tally.check, "projects", "${store.projects.len}", "1"]
-      - call: [tally.check, "lib-a listed", { call: [store.projects.get, 0] }, "lib-a"]
+      - call: [tally.check, "lib-a listed", { at: [store.projects, 0] }, "lib-a"]
       - call: [store.ask, "open_project", "lib-a"]
       - call: [store.perform]
       - call: [tally.check, "two versions", "${store.versions.len}", "2"]
-      - decl: [newest, string, { call: [store.versions.get, 0] }]
+      - decl: [newest, string, { at: [store.versions, 0] }]
       - decl: [hit_2, i32, { call: [newest.starts_with, "1.10.0"] }]
       - call: [tally.check, "newest first", "${hit_2}", "1"]
       - decl: [hit_3, i32, { call: [store.install.contains, "lib-a"] }]
@@ -95,11 +95,11 @@
       - call: [store.ask, "browse", ""]
       - call: [store.perform]
       - call: [tally.check, "root dirs", "${store.dirs.len}", "1"]
-      - call: [tally.check, "dir ci", { call: [store.dirs.get, 0] }, "ci"]
+      - call: [tally.check, "dir ci", { at: [store.dirs, 0] }, "ci"]
       - call: [store.ask, "browse", "ci"]
       - call: [store.perform]
       - call: [tally.check, "one file in ci", "${store.files.len}", "1"]
-      - decl: [first_file, string, { call: [store.files.get, 0] }]
+      - decl: [first_file, string, { at: [store.files, 0] }]
       - decl: [hit_4, i32, { call: [first_file.starts_with, "ci/a.txt"] }]
       - call: [tally.check, "its path", "${hit_4}", "1"]
       - call: [store.ask, "browse_up", ""]
@@ -124,13 +124,13 @@
       - while:
           condition: { lt: [uidx, store.users.len] }
           body:
-            - if: { condition: { eq: [{ call: [store.users.get, uidx] }, "vera"] }, then: [{ set: [vera_idx, uidx] }] }
+            - if: { condition: { eq: [{ at: [store.users, uidx] }, "vera"] }, then: [{ set: [vera_idx, uidx] }] }
             - set: [uidx, { +: [uidx, 1] }]
       - decl: [listed, string, "no"]
       - if: { condition: { ge: [vera_idx, 0] }, then: [{ set: [listed, "yes"] }] }
       - call: [tally.check, "vera listed", listed, "yes"]
       - if: { condition: { lt: [vera_idx, 0] }, then: [{ set: [vera_idx, 0] }] }
-      - call: [tally.check, "vera's roles", { call: [store.user_roles.get, vera_idx] }, "reader,writer"]
+      - call: [tally.check, "vera's roles", { at: [store.user_roles, vera_idx] }, "reader,writer"]
       - call: [store.ask, "delete_user", "vera"]
       - call: [store.perform]
       - call: [tally.check, "deleted", store.message, "User vera deleted"]
@@ -143,7 +143,7 @@
       - call: [store.ask, "preview_policy", ""]
       - call: [store.perform]
       - call: [tally.check, "would delete the older version", "${store.preview.len}", "1"]
-      - call: [tally.check, "which", { call: [store.preview.get, 0] }, "exodus lib-a 1.0.0"]
+      - call: [tally.check, "which", { at: [store.preview, 0] }, "exodus lib-a 1.0.0"]
       - set: [store.policy, "rules:\n  - repo: exodus\n    match: \"*\"\n"]
       - call: [store.ask, "preview_policy", ""]
       - call: [store.perform]

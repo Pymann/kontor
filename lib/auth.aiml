@@ -70,7 +70,7 @@
       - while:
           condition: { lt: [idx, parts.len] }
           body:
-            - decl: [one, string, { call: [parts.get, idx] }]
+            - decl: [one, string, { at: [parts, idx] }]
             - decl: [trimmed, string, { call: [one.trim] }]
             - if:
                 condition: { gt: [trimmed.len, 0] }
@@ -86,7 +86,7 @@
     return: string
     body:
       - decl: [out, string, ""]
-      - decl: [count, i32, { call: [yaml.size, seq] }]
+      - decl: [count, i32, { call: [yaml.len, seq] }]
       - decl: [idx, i32, 0]
       - while:
           condition: { lt: [idx, count] }
@@ -194,10 +194,10 @@
       - def:
           name: default_roles
           body:
-            - call: [<.roles.put, "reader", "read"]
-            - call: [<.roles.put, "writer", "read,write"]
-            - call: [<.roles.put, "maintainer", "read,write,delete"]
-            - call: [<.roles.put, "admin", "*"]
+            - call: [<.roles.set, "reader", "read"]
+            - call: [<.roles.set, "writer", "read,write"]
+            - call: [<.roles.set, "maintainer", "read,write,delete"]
+            - call: [<.roles.set, "admin", "*"]
 
       # Reads <data>/kontor.yaml if present:
       #   auth: { anonymous: <role>|none, identity_sources: [local] }
@@ -245,7 +245,7 @@
             - while:
                 condition: { lt: [sidx, src_list.len] }
                 body:
-                  - decl: [src, string, { call: [src_list.get, sidx] }]
+                  - decl: [src, string, { at: [src_list, sidx] }]
                   - decl: [known_src, i32, 0]
                   - if: { condition: { eq: [src, "local"] }, then: [{ set: [known_src, 1] }] }
                   - if: { condition: { eq: [src, "ldap"] }, then: [{ set: [known_src, 1] }, { set: [<.use_ldap, 1] }] }
@@ -265,26 +265,26 @@
                   - decl: [drole, string, { call: [yaml.scalar, { call: [yaml.get, auth_node, "default_role"] }] }]
                   - if: { condition: { gt: [drole.len, 0] }, then: [{ set: [<.default_role, drole] }] }
                   - decl: [gr_node, ref<yaml_node>, { call: [yaml.get, auth_node, "group_roles"] }]
-                  - decl: [gcount, i32, { call: [yaml.size, gr_node] }]
+                  - decl: [gcount, i32, { call: [yaml.len, gr_node] }]
                   - decl: [gidx, i32, 0]
                   - while:
                       condition: { lt: [gidx, gcount] }
                       body:
-                        - call: [<.group_roles.put, { call: [yaml.key, gr_node, gidx] }, { call: [yaml.scalar, { call: [yaml.value, gr_node, gidx] }] }]
+                        - call: [<.group_roles.set, { call: [yaml.key, gr_node, gidx] }, { call: [yaml.scalar, { call: [yaml.value, gr_node, gidx] }] }]
                         - set: [gidx, { +: [gidx, 1] }]
             - decl: [roles_node, ref<yaml_node>, { call: [yaml.get, root, "roles"] }]
-            - decl: [rcount, i32, { call: [yaml.size, roles_node] }]
+            - decl: [rcount, i32, { call: [yaml.len, roles_node] }]
             - decl: [ridx, i32, 0]
             - while:
                 condition: { lt: [ridx, rcount] }
                 body:
                   - decl: [rname, string, { call: [yaml.key, roles_node, ridx] }]
                   - decl: [actions, string, { call: [kontor.auth.seq_csv, { call: [yaml.value, roles_node, ridx] }] }]
-                  - call: [<.roles.put, rname, actions]
+                  - call: [<.roles.set, rname, actions]
                   - set: [ridx, { +: [ridx, 1] }]
             # repos: { <name>: [<prefix>, …] | <prefix> | {} }
             - decl: [repos_node, ref<yaml_node>, { call: [yaml.get, root, "repos"] }]
-            - decl: [pcount, i32, { call: [yaml.size, repos_node] }]
+            - decl: [pcount, i32, { call: [yaml.len, repos_node] }]
             - decl: [pidx, i32, 0]
             - while:
                 condition: { lt: [pidx, pcount] }
@@ -324,13 +324,13 @@
             - while:
                 condition: { lt: [idx, plist.len] }
                 body:
-                  - decl: [one, string, { call: [plist.get, idx] }]
+                  - decl: [one, string, { at: [plist, idx] }]
                   - if:
                       condition: { eq: [{ call: [kontor.auth.valid_prefix, one] }, 0] }
                       then:
                         - return: ["repo ${name}: '${one}' is not a prefix below generic/, oci/ or exodus/"]
                   - set: [idx, { +: [idx, 1] }]
-            - call: [<.repos.put, name, prefixes_csv]
+            - call: [<.repos.set, name, prefixes_csv]
             - return: [""]
 
       # The prefixes a scope stands for.
@@ -347,7 +347,7 @@
                   - call: [out.push, scope]
                   - return: [out]
             - decl: [csv, string, ""]
-            - if: { condition: { eq: [{ call: [<.repos.contains, scope] }, 1] }, then: [{ set: [csv, { call: [<.repos.get, scope] }] }] }
+            - if: { condition: { eq: [{ call: [<.repos.has, scope] }, 1] }, then: [{ set: [csv, { call: [<.repos.get, scope] }] }] }
             - if:
                 condition: { eq: [csv.len, 0] }
                 then:
@@ -386,7 +386,7 @@
                 condition: { lt: [idx, plist.len] }
                 body:
                   - if:
-                      condition: { eq: [{ call: [kontor.auth.prefix_covers, { call: [plist.get, idx] }, resource] }, 1] }
+                      condition: { eq: [{ call: [kontor.auth.prefix_covers, { at: [plist, idx] }, resource] }, 1] }
                       then:
                         - return: [1]
                   - set: [idx, { +: [idx, 1] }]
@@ -407,7 +407,7 @@
             - while:
                 condition: { lt: [ridx, role_list.len] }
                 body:
-                  - decl: [entry, string, { call: [role_list.get, ridx] }]
+                  - decl: [entry, string, { at: [role_list, ridx] }]
                   - decl: [role, string, entry]
                   - decl: [role_scope, string, ""]
                   - decl: [at_pos, i32, { call: [entry.index_of, "@"] }]
@@ -417,14 +417,14 @@
                         - set: [role, { call: [entry.substr, 0, at_pos] }]
                         - set: [role_scope, { call: [entry.substr, { +: [at_pos, 1] }] }]
                   - if:
-                      condition: { eq: [{ call: [<.roles.contains, role] }, 1] }
+                      condition: { eq: [{ call: [<.roles.has, role] }, 1] }
                       then:
                         - decl: [acts, list<string>, { call: [kontor.auth.csv_list, { call: [<.roles.get, role] }] }]
                         - decl: [aidx, i32, 0]
                         - while:
                             condition: { lt: [aidx, acts.len] }
                             body:
-                              - decl: [act_entry, string, { call: [acts.get, aidx] }]
+                              - decl: [act_entry, string, { at: [acts, aidx] }]
                               - decl: [act, string, act_entry]
                               - decl: [act_scope, string, ""]
                               - decl: [act_at, i32, { call: [act_entry.index_of, "@"] }]
@@ -467,10 +467,10 @@
             - while:
                 condition: { lt: [idx, glist.len] }
                 body:
-                  - decl: [parts, list<string>, { call: [kontor.auth.grant_parts, { call: [glist.get, idx] }] }]
-                  - decl: [act, string, { call: [parts.get, 0] }]
-                  - decl: [scope_a, string, { call: [parts.get, 1] }]
-                  - decl: [scope_b, string, { call: [parts.get, 2] }]
+                  - decl: [parts, list<string>, { call: [kontor.auth.grant_parts, { at: [glist, idx] }] }]
+                  - decl: [act, string, { at: [parts, 0] }]
+                  - decl: [scope_a, string, { at: [parts, 1] }]
+                  - decl: [scope_b, string, { at: [parts, 2] }]
                   - if:
                       condition: { and: [{ eq: [scope_a.len, 0] }, { eq: [scope_b.len, 0] }, { or: [{ eq: [act, "*"] }, { eq: [act, action] }] }] }
                       then:
@@ -490,10 +490,10 @@
             - while:
                 condition: { lt: [idx, glist.len] }
                 body:
-                  - decl: [parts, list<string>, { call: [kontor.auth.grant_parts, { call: [glist.get, idx] }] }]
-                  - decl: [act, string, { call: [parts.get, 0] }]
-                  - decl: [scope_a, string, { call: [parts.get, 1] }]
-                  - decl: [scope_b, string, { call: [parts.get, 2] }]
+                  - decl: [parts, list<string>, { call: [kontor.auth.grant_parts, { at: [glist, idx] }] }]
+                  - decl: [act, string, { at: [parts, 0] }]
+                  - decl: [scope_a, string, { at: [parts, 1] }]
+                  - decl: [scope_b, string, { at: [parts, 2] }]
                   - if:
                       condition: { or: [{ eq: [act, "*"] }, { eq: [act, action] }] }
                       then:
@@ -518,10 +518,10 @@
             - while:
                 condition: { lt: [idx, glist.len] }
                 body:
-                  - decl: [parts, list<string>, { call: [kontor.auth.grant_parts, { call: [glist.get, idx] }] }]
-                  - decl: [act, string, { call: [parts.get, 0] }]
-                  - decl: [scope_a, string, { call: [parts.get, 1] }]
-                  - decl: [scope_b, string, { call: [parts.get, 2] }]
+                  - decl: [parts, list<string>, { call: [kontor.auth.grant_parts, { at: [glist, idx] }] }]
+                  - decl: [act, string, { at: [parts, 0] }]
+                  - decl: [scope_a, string, { at: [parts, 1] }]
+                  - decl: [scope_b, string, { at: [parts, 2] }]
                   - if:
                       condition: { and: [{ eq: [act, action] }, { or: [{ gt: [scope_a.len, 0] }, { gt: [scope_b.len, 0] }] }] }
                       then:
@@ -531,13 +531,13 @@
                         - while:
                             condition: { lt: [midx, more.len] }
                             body:
-                              - call: [cands.push, { call: [more.get, midx] }]
+                              - call: [cands.push, { at: [more, midx] }]
                               - set: [midx, { +: [midx, 1] }]
                         - decl: [cidx, i32, 0]
                         - while:
                             condition: { lt: [cidx, cands.len] }
                             body:
-                              - decl: [cand, string, { call: [cands.get, cidx] }]
+                              - decl: [cand, string, { at: [cands, cidx] }]
                               - if:
                                   condition: { and: [{ eq: [{ call: [kontor.auth.prefix_covers, area, cand] }, 1] }, { eq: [{ call: [<.covers, scope_a, cand] }, 1] }, { eq: [{ call: [<.covers, scope_b, cand] }, 1] }, { eq: [{ call: [out.contains, cand] }, 0] }] }
                                   then:
@@ -561,7 +561,7 @@
             - while:
                 condition: { lt: [idx, mine.len] }
                 body:
-                  - decl: [one, string, { call: [mine.get, idx] }]
+                  - decl: [one, string, { at: [mine, idx] }]
                   - if:
                       condition: { or: [{ eq: [{ call: [kontor.auth.prefix_covers, resource, one] }, 1] }, { eq: [{ call: [kontor.auth.prefix_covers, one, resource] }, 1] }] }
                       then:
@@ -582,10 +582,10 @@
             - while:
                 condition: { lt: [idx, glist.len] }
                 body:
-                  - decl: [parts, list<string>, { call: [kontor.auth.grant_parts, { call: [glist.get, idx] }] }]
-                  - decl: [act, string, { call: [parts.get, 0] }]
-                  - decl: [scope_a, string, { call: [parts.get, 1] }]
-                  - decl: [scope_b, string, { call: [parts.get, 2] }]
+                  - decl: [parts, list<string>, { call: [kontor.auth.grant_parts, { at: [glist, idx] }] }]
+                  - decl: [act, string, { at: [parts, 0] }]
+                  - decl: [scope_a, string, { at: [parts, 1] }]
+                  - decl: [scope_b, string, { at: [parts, 2] }]
                   - decl: [scope, string, scope_a]
                   - if: { condition: { eq: [scope.len, 0] }, then: [{ set: [scope, scope_b] }] }
                   - if: { condition: { and: [{ gt: [scope_a.len, 0] }, { gt: [scope_b.len, 0] }, { neq: [scope_a, scope_b] }] }, then: [{ set: [scope, "${scope_a}&${scope_b}"] }] }
@@ -609,7 +609,7 @@
             - while:
                 condition: { lt: [idx, names.len] }
                 body:
-                  - decl: [name, string, { call: [names.get, idx] }]
+                  - decl: [name, string, { at: [names, idx] }]
                   - if: { condition: { gt: [out.len, 0] }, then: [{ set: [out, "${out},"] }] }
                   - set: [out, "${out}{\"name\":${{ call: [kontor.text.json_str, name] }},\"prefixes\":${{ call: [kontor.text.json_list, { call: [<.scope_prefixes, name] }] }}}"]
                   - set: [idx, { +: [idx, 1] }]
@@ -630,7 +630,7 @@
             - while:
                 condition: { lt: [idx, role_list.len] }
                 body:
-                  - decl: [entry, string, { call: [role_list.get, idx] }]
+                  - decl: [entry, string, { at: [role_list, idx] }]
                   - decl: [role, string, entry]
                   - decl: [at_pos, i32, { call: [entry.index_of, "@"] }]
                   - if:
@@ -642,7 +642,7 @@
                             then:
                               - return: [0]
                   - if:
-                      condition: { eq: [{ call: [<.roles.contains, role] }, 0] }
+                      condition: { eq: [{ call: [<.roles.has, role] }, 0] }
                       then:
                         - return: [0]
                   - set: [idx, { +: [idx, 1] }]
@@ -664,10 +664,10 @@
             - while:
                 condition: { lt: [idx, glist.len] }
                 body:
-                  - decl: [parts, list<string>, { call: [kontor.auth.grant_parts, { call: [glist.get, idx] }] }]
-                  - decl: [act, string, { call: [parts.get, 0] }]
-                  - decl: [scope_a, string, { call: [parts.get, 1] }]
-                  - decl: [scope_b, string, { call: [parts.get, 2] }]
+                  - decl: [parts, list<string>, { call: [kontor.auth.grant_parts, { at: [glist, idx] }] }]
+                  - decl: [act, string, { at: [parts, 0] }]
+                  - decl: [scope_a, string, { at: [parts, 1] }]
+                  - decl: [scope_b, string, { at: [parts, 2] }]
                   - if: { condition: { eq: [act, "*"] }, then: [{ return: [0] }] }
                   - if:
                       condition: { and: [{ eq: [scope_a.len, 0] }, { eq: [scope_b.len, 0] }] }
@@ -680,13 +680,13 @@
                         - while:
                             condition: { lt: [midx, more.len] }
                             body:
-                              - call: [cands.push, { call: [more.get, midx] }]
+                              - call: [cands.push, { at: [more, midx] }]
                               - set: [midx, { +: [midx, 1] }]
                         - decl: [cidx, i32, 0]
                         - while:
                             condition: { lt: [cidx, cands.len] }
                             body:
-                              - decl: [cand, string, { call: [cands.get, cidx] }]
+                              - decl: [cand, string, { at: [cands, cidx] }]
                               - if:
                                   condition: { and: [{ eq: [{ call: [<.covers, scope_a, cand] }, 1] }, { eq: [{ call: [<.covers, scope_b, cand] }, 1] }, { eq: [{ call: [<.allows_on, held, act, cand] }, 0] }] }
                                   then:
@@ -798,9 +798,9 @@
                 condition: { neq: [parts.len, 4] }
                 then:
                   - return: [who]
-            - decl: [iters, i32, { call: [parts.get, 1] }]
-            - decl: [salt, string, { call: [parts.get, 2] }]
-            - decl: [want, string, { call: [parts.get, 3] }]
+            - decl: [iters, i32, { at: [parts, 1] }]
+            - decl: [salt, string, { at: [parts, 2] }]
+            - decl: [want, string, { at: [parts, 3] }]
             - decl: [got, string, { call: [hash.pbkdf2, password, salt, iters] }]
             - if:
                 condition: { eq: [{ call: [hash.const_time_eq, got, want] }, 1] }
@@ -821,7 +821,7 @@
             - while:
                 condition: { lt: [idx, names.len] }
                 body:
-                  - decl: [name, string, { call: [names.get, idx] }]
+                  - decl: [name, string, { at: [names, idx] }]
                   - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse_file, { call: [<.user_path, name] }] }]
                   - decl: [root, ptr<yaml_node>, { call: [yaml.root, doc] }]
                   - decl: [roles_csv, string, { call: [kontor.auth.seq_csv, { call: [yaml.get, root, "roles"] }] }]
@@ -925,7 +925,7 @@
             - while:
                 condition: { lt: [idx, files.len] }
                 body:
-                  - decl: [tpath, string, "${{ call: [<.token_dir] }}/${{ call: [files.get, idx] }}"]
+                  - decl: [tpath, string, "${{ call: [<.token_dir] }}/${{ at: [files, idx] }}"]
                   - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse_file, tpath] }]
                   - decl: [root, ptr<yaml_node>, { call: [yaml.root, doc] }]
                   - decl: [tid, string, { call: [yaml.scalar, { call: [yaml.get, root, "id"] }] }]
@@ -951,7 +951,7 @@
             - while:
                 condition: { lt: [idx, files.len] }
                 body:
-                  - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse_file, "${{ call: [<.token_dir] }}/${{ call: [files.get, idx] }}"] }]
+                  - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse_file, "${{ call: [<.token_dir] }}/${{ at: [files, idx] }}"] }]
                   - decl: [root, ptr<yaml_node>, { call: [yaml.root, doc] }]
                   - decl: [tid, string, { call: [yaml.scalar, { call: [yaml.get, root, "id"] }] }]
                   - decl: [tok_owner, string, { call: [yaml.scalar, { call: [yaml.get, root, "owner"] }] }]
@@ -996,7 +996,7 @@
           body:
             - decl: [out, string, ""]
             - if:
-                condition: { and: [{ neq: [<.default_role, "none"] }, { eq: [{ call: [<.roles.contains, <.default_role] }, 1] }] }
+                condition: { and: [{ neq: [<.default_role, "none"] }, { eq: [{ call: [<.roles.has, <.default_role] }, 1] }] }
                 then:
                   - set: [out, <.default_role]
             - decl: [glist, list<string>, { call: [kontor.auth.csv_list, groups_csv] }]
@@ -1004,9 +1004,9 @@
             - while:
                 condition: { lt: [idx, glist.len] }
                 body:
-                  - decl: [grp, string, { call: [glist.get, idx] }]
+                  - decl: [grp, string, { at: [glist, idx] }]
                   - if:
-                      condition: { eq: [{ call: [<.group_roles.contains, grp] }, 1] }
+                      condition: { eq: [{ call: [<.group_roles.has, grp] }, 1] }
                       then:
                         - decl: [mapped, string, { call: [<.group_roles.get, grp] }]
                         - decl: [have, list<string>, { call: [kontor.auth.csv_list, out] }]

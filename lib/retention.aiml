@@ -154,7 +154,7 @@
                 then:
                   - return: [serr]
             - decl: [rules, ref<yaml_node>, { call: [yaml.get, root, "rules"] }]
-            - decl: [count, i32, { call: [yaml.size, rules] }]
+            - decl: [count, i32, { call: [yaml.len, rules] }]
             - decl: [repos, list<string>, []]
             - decl: [matches, list<string>, []]
             - decl: [keeps, list<i64>, []]
@@ -215,11 +215,11 @@
             - while:
                 condition: { lt: [cidx, repos.len] }
                 body:
-                  - call: [<.r_repo.push, { call: [repos.get, cidx] }]
-                  - call: [<.r_match.push, { call: [matches.get, cidx] }]
-                  - call: [<.r_keep.push, { call: [keeps.get, cidx] }]
-                  - call: [<.r_age.push, { call: [ages.get, cidx] }]
-                  - call: [<.r_untagged.push, { call: [untagged.get, cidx] }]
+                  - call: [<.r_repo.push, { at: [repos, cidx] }]
+                  - call: [<.r_match.push, { at: [matches, cidx] }]
+                  - call: [<.r_keep.push, { at: [keeps, cidx] }]
+                  - call: [<.r_age.push, { at: [ages, cidx] }]
+                  - call: [<.r_untagged.push, { at: [untagged, cidx] }]
                   - set: [cidx, { +: [cidx, 1] }]
             - return: [""]
 
@@ -252,14 +252,14 @@
           args: [[obj, i32]]
           return: i32
           body:
-            - decl: [repo, string, { call: [<.o_repo.get, obj] }]
-            - decl: [name, string, { call: [<.o_name.get, obj] }]
+            - decl: [repo, string, { at: [<.o_repo, obj] }]
+            - decl: [name, string, { at: [<.o_name, obj] }]
             - decl: [rule_idx, i32, 0]
             - while:
                 condition: { lt: [rule_idx, <.r_repo.len] }
                 body:
                   - if:
-                      condition: { and: [{ eq: [{ call: [<.r_repo.get, rule_idx] }, repo] }, { eq: [{ call: [io.glob_match, { call: [<.r_match.get, rule_idx] }, name] }, 1] }] }
+                      condition: { and: [{ eq: [{ at: [<.r_repo, rule_idx] }, repo] }, { eq: [{ call: [io.glob_match, { at: [<.r_match, rule_idx] }, name] }, 1] }] }
                       then:
                         - return: [rule_idx]
                   - set: [rule_idx, { +: [rule_idx, 1] }]
@@ -270,9 +270,9 @@
           args: [[obj, i32]]
           return: i32
           body:
-            - decl: [version, string, { call: [<.o_version.get, obj] }]
+            - decl: [version, string, { at: [<.o_version, obj] }]
             - if:
-                condition: { and: [{ eq: [{ call: [<.o_repo.get, obj] }, "oci"] }, { eq: [{ call: [version.starts_with, "sha256:"] }, 1] }] }
+                condition: { and: [{ eq: [{ at: [<.o_repo, obj] }, "oci"] }, { eq: [{ call: [version.starts_with, "sha256:"] }, 1] }] }
                 then:
                   - return: [1]
             - return: [0]
@@ -287,14 +287,14 @@
           args: [[other, i32], [obj, i32]]
           return: i32
           body:
-            - decl: [repo, string, { call: [<.o_repo.get, obj] }]
+            - decl: [repo, string, { at: [<.o_repo, obj] }]
             - if:
                 condition: { or: [{ eq: [other, obj] }, { eq: [repo, "generic"] }] }
                 then:
                   - return: [0]
-            - decl: [other_repo, string, { call: [<.o_repo.get, other] }]
-            - decl: [other_name, string, { call: [<.o_name.get, other] }]
-            - decl: [name, string, { call: [<.o_name.get, obj] }]
+            - decl: [other_repo, string, { at: [<.o_repo, other] }]
+            - decl: [other_name, string, { at: [<.o_name, other] }]
+            - decl: [name, string, { at: [<.o_name, obj] }]
             - if:
                 condition: { or: [{ neq: [other_repo, repo] }, { neq: [other_name, name] }] }
                 then:
@@ -302,8 +302,8 @@
             - if:
                 condition: { eq: [repo, "exodus"] }
                 then:
-                  - decl: [other_version, string, { call: [<.o_version.get, other] }]
-                  - decl: [version, string, { call: [<.o_version.get, obj] }]
+                  - decl: [other_version, string, { at: [<.o_version, other] }]
+                  - decl: [version, string, { at: [<.o_version, obj] }]
                   - decl: [order, i32, { call: [kontor.text.version_cmp, other_version, version] }]
                   - if:
                       condition: { gt: [order, 0] }
@@ -314,8 +314,8 @@
                 condition: { eq: [{ call: [<.untagged, other] }, 1] }
                 then:
                   - return: [0]
-            - decl: [oms, i64, { call: [<.o_ms.get, other] }]
-            - decl: [ims, i64, { call: [<.o_ms.get, obj] }]
+            - decl: [oms, i64, { at: [<.o_ms, other] }]
+            - decl: [ims, i64, { at: [<.o_ms, obj] }]
             - if:
                 condition: { or: [{ gt: [oms, ims] }, { and: [{ eq: [oms, ims] }, { gt: [other, obj] }] }] }
                 then:
@@ -344,9 +344,9 @@
           args: [[obj, i32], [rule, i32], [now_ms, i64]]
           return: string
           body:
-            - decl: [repo, string, { call: [<.o_repo.get, obj] }]
-            - decl: [name, string, { call: [<.o_name.get, obj] }]
-            - decl: [version, string, { call: [<.o_version.get, obj] }]
+            - decl: [repo, string, { at: [<.o_repo, obj] }]
+            - decl: [name, string, { at: [<.o_name, obj] }]
+            - decl: [version, string, { at: [<.o_version, obj] }]
             - decl: [is_untagged, i32, { call: [<.untagged, obj] }]
             - decl: [place, i32, -1]
             - if:
@@ -369,18 +369,18 @@
                 condition: { lt: [rule, 0] }
                 then:
                   - return: ["no_rule"]
-            - decl: [age_ms, i64, { -: [now_ms, { call: [<.o_ms.get, obj] }] }]
+            - decl: [age_ms, i64, { -: [now_ms, { at: [<.o_ms, obj] }] }]
             - if:
                 condition: { eq: [is_untagged, 1] }
                 then:
-                  - decl: [unt, i64, { call: [<.r_untagged.get, rule] }]
+                  - decl: [unt, i64, { at: [<.r_untagged, rule] }]
                   - if:
                       condition: { and: [{ ge: [unt, 0] }, { gt: [age_ms, { "*": [unt, <.day_ms] }] }] }
                       then:
                         - return: [""]
                   - return: ["max_age"]
-            - decl: [keep, i64, { call: [<.r_keep.get, rule] }]
-            - decl: [age, i64, { call: [<.r_age.get, rule] }]
+            - decl: [keep, i64, { at: [<.r_keep, rule] }]
+            - decl: [age, i64, { at: [<.r_age, rule] }]
             - if:
                 condition: { and: [{ lt: [keep, 0] }, { lt: [age, 0] }] }
                 then:
@@ -421,11 +421,11 @@
                 body:
                   - decl: [rule, i32, { call: [<.rule_for, obj] }]
                   - decl: [reason, string, { call: [<.verdict, obj, rule, now_ms] }]
-                  - decl: [head, string, "{\"repo\":${{ call: [kontor.text.json_str, { call: [<.o_repo.get, obj] }] }},\"name\":${{ call: [kontor.text.json_str, { call: [<.o_name.get, obj] }] }},\"version\":${{ call: [kontor.text.json_str, { call: [<.o_version.get, obj] }] }}"]
+                  - decl: [head, string, "{\"repo\":${{ call: [kontor.text.json_str, { at: [<.o_repo, obj] }] }},\"name\":${{ call: [kontor.text.json_str, { at: [<.o_name, obj] }] }},\"version\":${{ call: [kontor.text.json_str, { at: [<.o_version, obj] }] }}"]
                   - if:
                       condition: { eq: [reason.len, 0] }
                       then:
-                        - decl: [bytes, i64, { call: [<.o_bytes.get, obj] }]
+                        - decl: [bytes, i64, { at: [<.o_bytes, obj] }]
                         - set: [total, { +: [total, bytes] }]
                         - if: { condition: { gt: [dels.len, 0] }, then: [{ set: [dels, "${dels},"] }] }
                         - set: [dels, "${dels}${head},\"bytes\":${bytes},\"rule\":${rule}}"]
@@ -445,10 +445,10 @@
             - while:
                 condition: { lt: [idx, <.r_repo.len] }
                 body:
-                  - decl: [rule, string, "{\"repo\":\"${{ call: [<.r_repo.get, idx] }}\",\"match\":${{ call: [kontor.text.json_str, { call: [<.r_match.get, idx] }] }}"]
-                  - decl: [keep, i64, { call: [<.r_keep.get, idx] }]
-                  - decl: [age, i64, { call: [<.r_age.get, idx] }]
-                  - decl: [unt, i64, { call: [<.r_untagged.get, idx] }]
+                  - decl: [rule, string, "{\"repo\":\"${{ at: [<.r_repo, idx] }}\",\"match\":${{ call: [kontor.text.json_str, { at: [<.r_match, idx] }] }}"]
+                  - decl: [keep, i64, { at: [<.r_keep, idx] }]
+                  - decl: [age, i64, { at: [<.r_age, idx] }]
+                  - decl: [unt, i64, { at: [<.r_untagged, idx] }]
                   - if: { condition: { ge: [keep, 0] }, then: [{ set: [rule, "${rule},\"keep_last\":${keep}"] }] }
                   - if: { condition: { ge: [age, 0] }, then: [{ set: [rule, "${rule},\"max_age_days\":${age}"] }] }
                   - if: { condition: { ge: [unt, 0] }, then: [{ set: [rule, "${rule},\"untagged_after_days\":${unt}"] }] }
@@ -469,9 +469,9 @@
             - while:
                 condition: { lt: [idx, <.o_repo.len] }
                 body:
-                  - decl: [orepo, string, { call: [<.o_repo.get, idx] }]
-                  - decl: [oname, string, { call: [<.o_name.get, idx] }]
-                  - decl: [over, string, { call: [<.o_version.get, idx] }]
+                  - decl: [orepo, string, { at: [<.o_repo, idx] }]
+                  - decl: [oname, string, { at: [<.o_name, idx] }]
+                  - decl: [over, string, { at: [<.o_version, idx] }]
                   - if:
                       condition: { and: [{ eq: [orepo, repo] }, { eq: [oname, name] }, { eq: [over, version] }] }
                       then:
@@ -500,6 +500,6 @@
                   - if:
                       condition: { eq: [reason.len, 0] }
                       then:
-                        - call: [out.push, "${{ call: [<.o_repo.get, idx] }}\t${{ call: [<.o_name.get, idx] }}\t${{ call: [<.o_version.get, idx] }}\t${{ call: [<.o_bytes.get, idx] }}"]
+                        - call: [out.push, "${{ at: [<.o_repo, idx] }}\t${{ at: [<.o_name, idx] }}\t${{ at: [<.o_version, idx] }}\t${{ at: [<.o_bytes, idx] }}"]
                   - set: [idx, { +: [idx, 1] }]
             - return: [out]

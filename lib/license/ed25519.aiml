@@ -64,7 +64,7 @@
       - call: [len_cell.alloc, 8]
       - call: [len_cell.push, 32]
       - decl: [got, i32, { call: [EVP_PKEY_get_raw_public_key, pkey, { call: [pub_raw.ptr] }, { call: [len_cell.ptr] }] }]
-      - decl: [pub_len, i64, { call: [len_cell.get, 0] }]
+      - decl: [pub_len, i64, { at: [len_cell, 0] }]
       - call: [EVP_PKEY_free, pkey]
       - if: { condition: { or: [{ neq: [got, 1] }, { neq: [pub_len, 32] }] }, then: [{ return: [""] }] }
       - return: [{ call: [base64.url_encode, pub_raw] }]
@@ -93,7 +93,7 @@
             - set: [done, { call: [EVP_DigestSign, ctx, { call: [sig_raw.ptr] }, { call: [len_cell.ptr] }, message, message.len] }]
       - call: [EVP_MD_CTX_free, ctx]
       - call: [EVP_PKEY_free, pkey]
-      - decl: [sig_len, i64, { call: [len_cell.get, 0] }]
+      - decl: [sig_len, i64, { at: [len_cell, 0] }]
       - if: { condition: { or: [{ neq: [done, 1] }, { neq: [sig_len, 64] }] }, then: [{ return: [""] }] }
       - return: [{ call: [base64.url_encode, sig_raw] }]
 

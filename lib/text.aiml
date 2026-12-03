@@ -27,7 +27,7 @@
       - while:
           condition: { lt: [idx, items.len] }
           body:
-            - decl: [item, string, { call: [items.get, idx] }]
+            - decl: [item, string, { at: [items, idx] }]
             - decl: [quoted, string, { call: [kontor.text.json_str, item] }]
             - if:
                 condition: { gt: [idx, 0] }
@@ -61,11 +61,11 @@
             - if:
                 condition: { lt: [idx, lparts.len] }
                 then:
-                  - set: [lpart, { call: [lparts.get, idx] }]
+                  - set: [lpart, { at: [lparts, idx] }]
             - if:
                 condition: { lt: [idx, rparts.len] }
                 then:
-                  - set: [rpart, { call: [rparts.get, idx] }]
+                  - set: [rpart, { at: [rparts, idx] }]
             - decl: [lnum, i64, lpart]
             - decl: [rnum, i64, rpart]
             - if:
@@ -126,7 +126,7 @@
       - while:
           condition: { lt: [idx, segs.len] }
           body:
-            - decl: [seg, string, { call: [segs.get, idx] }]
+            - decl: [seg, string, { at: [segs, idx] }]
             - if:
                 condition: { eq: [{ call: [kontor.text.safe_segment, seg] }, 0] }
                 then:

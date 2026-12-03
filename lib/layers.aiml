@@ -26,7 +26,7 @@
       - decl: [root, ptr<yaml_node>, { call: [yaml.root, doc] }]
       - decl: [artifact, string, { call: [yaml.scalar, { call: [yaml.get, root, "artifactType"] }] }]
       - decl: [layers, ref<yaml_node>, { call: [yaml.get, root, "layers"] }]
-      - decl: [count, i32, { call: [yaml.size, layers] }]
+      - decl: [count, i32, { call: [yaml.len, layers] }]
       - decl: [stages, string, ""]
       - decl: [total, i64, 0]
       - decl: [idx, i32, 0]
@@ -70,7 +70,7 @@
       - while:
           condition: { lt: [idx, tags.len] }
           body:
-            - decl: [run_id, string, { call: [tags.get, idx] }]
+            - decl: [run_id, string, { at: [tags, idx] }]
             - decl: [digest, string, { call: [kontor.store.read_text, "${repo_dir}/tags/${run_id}"] }]
             - if: { condition: { gt: [out.len, 0] }, then: [{ set: [out, "${out},"] }] }
             - set: [out, "${out}{\"run_id\":${{ call: [kontor.text.json_str, run_id] }},\"digest\":\"${digest}\"}"]

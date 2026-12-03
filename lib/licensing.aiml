@@ -97,12 +97,12 @@
             - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse_file, cfg] }]
             - decl: [root, ptr<yaml_node>, { call: [yaml.root, doc] }]
             - decl: [prod_node, ref<yaml_node>, { call: [yaml.get, { call: [yaml.get, root, "licensing"] }, "products"] }]
-            - decl: [count, i32, { call: [yaml.size, prod_node] }]
+            - decl: [count, i32, { call: [yaml.len, prod_node] }]
             - decl: [idx, i32, 0]
             - while:
                 condition: { lt: [idx, count] }
                 body:
-                  - call: [<.products.put, { call: [yaml.key, prod_node, idx] }, { call: [kontor.auth.seq_csv, { call: [yaml.value, prod_node, idx] }] }]
+                  - call: [<.products.set, { call: [yaml.key, prod_node, idx] }, { call: [kontor.auth.seq_csv, { call: [yaml.value, prod_node, idx] }] }]
                   - set: [idx, { +: [idx, 1] }]
             - call: [yaml.free, doc]
 
@@ -118,13 +118,13 @@
             - while:
                 condition: { lt: [idx, names.len] }
                 body:
-                  - decl: [product, string, { call: [names.get, idx] }]
+                  - decl: [product, string, { at: [names, idx] }]
                   - decl: [patterns, list<string>, { call: [kontor.auth.csv_list, { call: [<.products.get, product] }] }]
                   - decl: [pidx, i32, 0]
                   - while:
                       condition: { lt: [pidx, patterns.len] }
                       body:
-                        - if: { condition: { call: [io.glob_match, { call: [patterns.get, pidx] }, item] }, then: [{ return: [product] }] }
+                        - if: { condition: { call: [io.glob_match, { at: [patterns, pidx] }, item] }, then: [{ return: [product] }] }
                         - set: [pidx, { +: [pidx, 1] }]
                   - set: [idx, { +: [idx, 1] }]
             - return: [""]
@@ -143,7 +143,7 @@
             - while:
                 condition: { lt: [idx, covered.len] }
                 body:
-                  - if: { condition: { eq: [{ call: [covered.get, idx] }, product] }, then: [{ return: [""] }] }
+                  - if: { condition: { eq: [{ at: [covered, idx] }, product] }, then: [{ return: [""] }] }
                   - set: [idx, { +: [idx, 1] }]
             - return: ["wrong_product"]
 
@@ -285,7 +285,7 @@
             - while:
                 condition: { lt: [idx, ids.len] }
                 body:
-                  - decl: [one, string, { call: [<.view, { call: [ids.get, idx] }] }]
+                  - decl: [one, string, { call: [<.view, { at: [ids, idx] }] }]
                   - if:
                       condition: { gt: [one.len, 0] }
                       then:

@@ -126,10 +126,10 @@
             - while:
                 condition: { lt: [idx, raw.len] }
                 body:
-                  - decl: [one, string, { call: [raw.get, idx] }]
+                  - decl: [one, string, { at: [raw, idx] }]
                   - set: [one, { call: [one.replace, ",", ";"] }]
                   - if: { condition: { eq: [{ call: [seen.contains, one] }, 0] }, then: [{ call: [seen.push, one] }] }
-                  - decl: [orig, string, { call: [raw.get, idx] }]
+                  - decl: [orig, string, { at: [raw, idx] }]
                   - decl: [eqp, i32, { call: [orig.index_of, "="] }]
                   - decl: [comma, i32, { call: [orig.index_of, ","] }]
                   - if:
@@ -144,7 +144,7 @@
                 condition: { lt: [jdx, seen.len] }
                 body:
                   - if: { condition: { gt: [out.len, 0] }, then: [{ set: [out, "${out},"] }] }
-                  - set: [out, "${out}${{ call: [seen.get, jdx] }}"]
+                  - set: [out, "${out}${{ at: [seen, jdx] }}"]
                   - set: [jdx, { +: [jdx, 1] }]
             - return: [out]
 
@@ -200,7 +200,7 @@
                       then:
                         - call: [conn.close]
                         - return: [out]
-                  - set: [user_dn, { call: [dns.get, 0] }]
+                  - set: [user_dn, { at: [dns, 0] }]
                 else:
                   - set: [user_dn, { call: [<.ldap_user_dn.replace, "{user}", { call: [ldap.escape_dn, user] }] }]
             - decl: [bound, i32, { call: [conn.bind, user_dn, password] }]
@@ -234,7 +234,7 @@
                 then:
                   - return: [""]
             - decl: [rid, string, { call: [saml.new_request_id] }]
-            - call: [<.pending.put, rid, { +: [{ call: [time.now] }, 600000] }]
+            - call: [<.pending.set, rid, { +: [{ call: [time.now] }, 600000] }]
             - return: [{ call: [saml.authn_request_url, <.saml_sso_url, <.saml_sp_id, <.saml_acs_url, rid, relay_state] }]
 
       # Verifies a SAMLResponse (base64, POST binding).
@@ -261,10 +261,10 @@
             - decl: [rid, string, { call: [res.get, "request_id"] }]
             - decl: [fresh, i32, 0]
             - if:
-                condition: { and: [{ gt: [rid.len, 0] }, { eq: [{ call: [<.pending.contains, rid] }, 1] }] }
+                condition: { and: [{ gt: [rid.len, 0] }, { eq: [{ call: [<.pending.has, rid] }, 1] }] }
                 then:
                   - decl: [until, i64, { call: [<.pending.get, rid] }]
-                  - call: [<.pending.remove, rid]
+                  - call: [<.pending.delete, rid]
                   - if: { condition: { ge: [until, { call: [time.now] }] }, then: [{ set: [fresh, 1] }] }
             - if:
                 condition: { eq: [fresh, 0] }
@@ -287,7 +287,7 @@
                 then:
                   - decl: [gkey, string, "attr.${<.saml_group_attr}"]
                   - if:
-                      condition: { eq: [{ call: [res.contains, gkey] }, 1] }
+                      condition: { eq: [{ call: [res.has, gkey] }, 1] }
                       then:
                         - decl: [gall, string, { call: [res.get, gkey] }]
                         - set: [group_list, { call: [gall.split, "\n"] }]

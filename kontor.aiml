@@ -704,7 +704,7 @@
             - set: [idx, { +: [idx, 1] }]
       - decl: [envm, map<string:string>, sys.env]
       - if:
-          condition: { call: [envm.contains, "KONTOR_ADMIN_TOKEN"] }
+          condition: { call: [envm.has, "KONTOR_ADMIN_TOKEN"] }
           then:
             - decl: [from_env, string, { call: [envm.get, "KONTOR_ADMIN_TOKEN"] }]
             - return: [{ call: [from_env.trim] }]
@@ -747,7 +747,7 @@
             - return: [out]
       - decl: [envm, map<string:string>, sys.env]
       - if:
-          condition: { call: [envm.contains, "KONTOR_UI_DIR"] }
+          condition: { call: [envm.has, "KONTOR_UI_DIR"] }
           then:
             - call: [out.push, { call: [envm.get, "KONTOR_UI_DIR"] }]
             - return: [out]

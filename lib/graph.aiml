@@ -22,7 +22,7 @@
     return: string
     body:
       - decl: [out, string, ""]
-      - decl: [count, i32, { call: [yaml.size, seq] }]
+      - decl: [count, i32, { call: [yaml.len, seq] }]
       - decl: [idx, i32, 0]
       - while:
           condition: { lt: [idx, count] }
@@ -49,7 +49,7 @@
       - while:
           condition: { lt: [idx, versions.len] }
           body:
-            - decl: [cand, string, { call: [versions.get, idx] }]
+            - decl: [cand, string, { at: [versions, idx] }]
             - decl: [has_manifest, bool, { call: [io.exists, "${data_dir}/exodus/${name}/${cand}/exodus.json"] }]
             - if:
                 condition: { and: [has_manifest, { or: [{ eq: [best.len, 0] }, { gt: [{ call: [kontor.text.version_cmp, cand, best] }, 0] }] }] }
@@ -72,7 +72,7 @@
       - while:
           condition: { lt: [idx, versions.len] }
           body:
-            - decl: [cand, string, { call: [versions.get, idx] }]
+            - decl: [cand, string, { at: [versions, idx] }]
             - decl: [is_older, i32, 0]
             - if:
                 condition: { lt: [{ call: [kontor.text.version_cmp, cand, version] }, 0] }
@@ -105,7 +105,7 @@
       - while:
           condition: { lt: [idx, lines.len] }
           body:
-            - decl: [line, string, { call: [lines.get, idx] }]
+            - decl: [line, string, { at: [lines, idx] }]
             - decl: [tab, i32, { call: [line.index_of, "\t"] }]
             - if:
                 condition: { gt: [tab, 0] }
@@ -169,7 +169,7 @@
       - while:
           condition: { lt: [idx, lines.len] }
           body:
-            - decl: [line, string, { call: [lines.get, idx] }]
+            - decl: [line, string, { at: [lines, idx] }]
             - decl: [tab, i32, { call: [line.index_of, "\t"] }]
             - if:
                 condition: { gt: [tab, 0] }
@@ -205,7 +205,7 @@
             - while:
                 condition: { lt: [idx, projects.len] }
                 body:
-                  - decl: [name, string, { call: [projects.get, idx] }]
+                  - decl: [name, string, { at: [projects, idx] }]
                   - decl: [version, string, { call: [kontor.graph.newest_version, data_dir, name] }]
                   - if:
                       condition: { gt: [version.len, 0] }
@@ -216,9 +216,9 @@
                         - decl: [apts, string, { call: [kontor.graph.edge_lines, { call: [yaml.get, root, "apt_packages"] }] }]
                         - call: [yaml.free, doc]
                         - call: [<.names.push, name]
-                        - call: [<.latest.put, name, version]
-                        - call: [<.deps.put, name, deps]
-                        - call: [<.apt.put, name, apts]
+                        - call: [<.latest.set, name, version]
+                        - call: [<.deps.set, name, deps]
+                        - call: [<.apt.set, name, apts]
                   - set: [idx, { +: [idx, 1] }]
 
       # Projects to rebuild, as JSON, for a trigger:
@@ -240,7 +240,7 @@
             - while:
                 condition: { lt: [idx, <.names.len] }
                 body:
-                  - decl: [proj, string, { call: [<.names.get, idx] }]
+                  - decl: [proj, string, { at: [<.names, idx] }]
                   - if:
                       condition: { eq: [is_apt, 1] }
                       then:
@@ -283,12 +283,12 @@
             - while:
                 condition: { lt: [cursor, affected.len] }
                 body:
-                  - decl: [changed, string, { call: [affected.get, cursor] }]
+                  - decl: [changed, string, { at: [affected, cursor] }]
                   - decl: [pidx, i32, 0]
                   - while:
                       condition: { lt: [pidx, <.names.len] }
                       body:
-                        - decl: [proj, string, { call: [<.names.get, pidx] }]
+                        - decl: [proj, string, { at: [<.names, pidx] }]
                         - decl: [already, i32, { call: [affected.contains, proj] }]
                         - decl: [is_root, i32, 0]
                         - if:
@@ -323,14 +323,14 @@
                   - while:
                       condition: { lt: [widx, waiting.len] }
                       body:
-                        - decl: [cand, string, { call: [waiting.get, widx] }]
+                        - decl: [cand, string, { at: [waiting, widx] }]
                         - decl: [cand_edges, string, { call: [<.deps.get, cand] }]
                         - decl: [is_blocked, i32, 0]
                         - decl: [oidx, i32, 0]
                         - while:
                             condition: { lt: [oidx, waiting.len] }
                             body:
-                              - decl: [other, string, { call: [waiting.get, oidx] }]
+                              - decl: [other, string, { at: [waiting, oidx] }]
                               - if:
                                   condition: { neq: [other, cand] }
                                   then:
@@ -380,7 +380,7 @@
             - while:
                 condition: { lt: [nidx, waved.len] }
                 body:
-                  - decl: [proj, string, { call: [waved.get, nidx] }]
+                  - decl: [proj, string, { at: [waved, nidx] }]
                   - if:
                       condition: { eq: [{ call: [cycle.contains, proj] }, 0] }
                       then:
@@ -390,7 +390,7 @@
                         - while:
                             condition: { lt: [sidx, scope.len] }
                             body:
-                              - decl: [dep, string, { call: [scope.get, sidx] }]
+                              - decl: [dep, string, { at: [scope, sidx] }]
                               - if:
                                   condition: { neq: [dep, proj] }
                                   then:
@@ -428,7 +428,7 @@
             - while:
                 condition: { lt: [idx, <.names.len] }
                 body:
-                  - decl: [proj, string, { call: [<.names.get, idx] }]
+                  - decl: [proj, string, { at: [<.names, idx] }]
                   - decl: [version, string, { call: [<.latest.get, proj] }]
                   - decl: [deps_json, string, { call: [kontor.graph.edges_json, { call: [<.deps.get, proj] }] }]
                   - decl: [apt_json, string, { call: [kontor.graph.edges_json, { call: [<.apt.get, proj] }] }]

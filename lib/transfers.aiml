@@ -81,7 +81,7 @@
             - while:
                 condition: { and: [{ lt: [idx, <.active.len] }, { lt: [found, 0] }] }
                 body:
-                  - decl: [entry, kontor.transfers.Transfer, { call: [<.active.get, idx] }]
+                  - decl: [entry, kontor.transfers.Transfer, { at: [<.active, idx] }]
                   - if:
                       condition: { eq: [entry.ident, tid] }
                       then:
@@ -111,7 +111,7 @@
             - while:
                 condition: { lt: [idx, <.active.len] }
                 body:
-                  - decl: [entry, kontor.transfers.Transfer, { call: [<.active.get, idx] }]
+                  - decl: [entry, kontor.transfers.Transfer, { at: [<.active, idx] }]
                   - if:
                       condition: { eq: [entry.spool, name] }
                       then:
@@ -139,17 +139,17 @@
                   - while:
                       condition: { lt: [sidx, entries.len] }
                       body:
-                        - decl: [entry_path, path, { call: [entries.get, sidx] }]
+                        - decl: [entry_path, path, { at: [entries, sidx] }]
                         - decl: [fname, string, { call: [entry_path.name] }]
                         - if:
                             condition: { and: [{ eq: [{ call: [fname.starts_with, "aiml-body-"] }, 1] }, { eq: [{ call: [<.owns_spool, fname] }, 0] }] }
                             then:
                               - decl: [seen, i64, now_ms]
                               - if:
-                                  condition: { eq: [{ call: [<.first_seen.contains, fname] }, 1] }
+                                  condition: { eq: [{ call: [<.first_seen.has, fname] }, 1] }
                                   then:
                                     - set: [seen, { call: [<.first_seen.get, fname] }]
-                              - call: [present.put, fname, seen]
+                              - call: [present.set, fname, seen]
                               - decl: [got, i64, { call: [io.file_size, "${<.spool_dir}/${fname}"] }]
                               - if: { condition: { lt: [got, 0] }, then: [{ set: [got, 0] }] }
                               - if: { condition: { gt: [items.len, 0] }, then: [{ set: [items, "${items},"] }] }
@@ -161,7 +161,7 @@
             - while:
                 condition: { lt: [idx, <.active.len] }
                 body:
-                  - decl: [entry, kontor.transfers.Transfer, { call: [<.active.get, idx] }]
+                  - decl: [entry, kontor.transfers.Transfer, { at: [<.active, idx] }]
                   - decl: [user_json, string, "null"]
                   - if: { condition: { gt: [entry.user.len, 0] }, then: [{ set: [user_json, { call: [kontor.text.json_str, entry.user] }] }] }
                   - if: { condition: { gt: [items.len, 0] }, then: [{ set: [items, "${items},"] }] }

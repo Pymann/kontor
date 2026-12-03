@@ -96,7 +96,7 @@
             - while:
                 condition: { lt: [idx, entries.len] }
                 body:
-                  - decl: [entry, path, { call: [entries.get, idx] }]
+                  - decl: [entry, path, { at: [entries, idx] }]
                   - decl: [entry_name, string, { call: [entry.name] }]
                   - if:
                       condition: { call: [io.is_dir, "${dir_path}/${entry_name}"] }
@@ -121,7 +121,7 @@
             - while:
                 condition: { lt: [idx, entries.len] }
                 body:
-                  - decl: [entry, path, { call: [entries.get, idx] }]
+                  - decl: [entry, path, { at: [entries, idx] }]
                   - decl: [entry_name, string, { call: [entry.name] }]
                   - if:
                       condition: { call: [io.is_file, "${dir_path}/${entry_name}"] }

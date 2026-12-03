@@ -22,7 +22,7 @@
             - return: ["application/octet-stream"]
       - decl: [ext, string, { call: [dotted.substr, 1] }]
       - if:
-          condition: { eq: [{ call: [types.contains, ext] }, 1] }
+          condition: { eq: [{ call: [types.has, ext] }, 1] }
           then:
             - return: [{ call: [types.get, ext] }]
       - return: ["application/octet-stream"]
@@ -43,7 +43,7 @@
             - while:
                 condition: { lt: [idx, candidates.len] }
                 body:
-                  - decl: [cand, string, { call: [candidates.get, idx] }]
+                  - decl: [cand, string, { at: [candidates, idx] }]
                   - if:
                       condition: { and: [{ gt: [cand.len, 0] }, { call: [io.is_dir, cand] }] }
                       then:

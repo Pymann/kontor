@@ -48,7 +48,7 @@
       - while:
           condition: { lt: [idx, plist.len] }
           body:
-            - decl: [one, string, { call: [plist.get, idx] }]
+            - decl: [one, string, { at: [plist, idx] }]
             - if: { condition: { or: [{ eq: [one, path] }, { call: [path.starts_with, "${one}/"] }] }, then: [{ return: [1] }] }
             - set: [idx, { +: [idx, 1] }]
       - return: [0]
@@ -66,7 +66,7 @@
       - while:
           condition: { lt: [idx, plist.len] }
           body:
-            - decl: [one, string, { call: [plist.get, idx] }]
+            - decl: [one, string, { at: [plist, idx] }]
             - if: { condition: { call: [one.starts_with, "${path}/"] }, then: [{ return: [1] }] }
             - set: [idx, { +: [idx, 1] }]
       - return: [0]
@@ -173,7 +173,7 @@
             - while:
                 condition: { lt: [idx, dirs.len] }
                 body:
-                  - decl: [cand, string, { call: [dirs.get, idx] }]
+                  - decl: [cand, string, { at: [dirs, idx] }]
                   - decl: [listed, i32, 0]
                   - if: { condition: { call: [io.exists, "${base}/${cand}/exodus.json"] }, then: [{ set: [listed, 1] }] }
                   - if:
@@ -189,7 +189,7 @@
                         - while:
                             condition: { and: [{ lt: [pos, out.len] }, { eq: [placed, 0] }] }
                             body:
-                              - decl: [there, string, { call: [out.get, pos] }]
+                              - decl: [there, string, { at: [out, pos] }]
                               - decl: [order, i32, { call: [kontor.text.version_cmp, cand, there] }]
                               - if:
                                   condition: { gt: [order, 0] }
@@ -212,7 +212,7 @@
             - while:
                 condition: { lt: [idx, graph.names.len] }
                 body:
-                  - decl: [other, string, { call: [graph.names.get, idx] }]
+                  - decl: [other, string, { at: [graph.names, idx] }]
                   - decl: [lines, string, { call: [graph.deps.get, other] }]
                   - decl: [needle, string, "${name}\t"]
                   - decl: [hit, i32, 0]
@@ -236,7 +236,7 @@
             - while:
                 condition: { lt: [idx, found.len] }
                 body:
-                  - decl: [hit, string, { call: [found.get, idx] }]
+                  - decl: [hit, string, { at: [found, idx] }]
                   - decl: [rel_len, i32, { -: [hit.len, { +: [cut, 12] }] }]
                   - if:
                       condition: { gt: [rel_len, 0] }
@@ -257,7 +257,7 @@
             - while:
                 condition: { lt: [bidx, blobs.len] }
                 body:
-                  - set: [disk, { +: [disk, { call: [io.file_size, { call: [blobs.get, bidx] }] }] }]
+                  - set: [disk, { +: [disk, { call: [io.file_size, { at: [blobs, bidx] }] }] }]
                   - set: [bidx, { +: [bidx, 1] }]
             - decl: [projects, list<string>, { call: [kontor.store.list_subdirs, "${<.data_dir}/exodus"] }]
             - decl: [projects_json, string, ""]
@@ -265,7 +265,7 @@
             - while:
                 condition: { lt: [pidx, projects.len] }
                 body:
-                  - decl: [name, string, { call: [projects.get, pidx] }]
+                  - decl: [name, string, { at: [projects, pidx] }]
                   - decl: [vers, list<string>, { call: [<.versions, name] }]
                   - if:
                       condition: { gt: [vers.len, 0] }
@@ -276,12 +276,12 @@
                         - while:
                             condition: { lt: [vidx, vers.len] }
                             body:
-                              - decl: [vdir, string, "${<.data_dir}/exodus/${name}/${{ call: [vers.get, vidx] }}"]
+                              - decl: [vdir, string, "${<.data_dir}/exodus/${name}/${{ at: [vers, vidx] }}"]
                               - set: [bytes, { +: [bytes, { call: [<.blob_bytes, { call: [kontor.store.read_text, "${vdir}/package.sha256"] }] }] }]
                               - decl: [vmeta, kontor.catalog.Meta, { call: [<.meta, vdir] }]
                               - if: { condition: { gt: [vmeta.published_ms, updated] }, then: [{ set: [updated, vmeta.published_ms] }] }
                               - set: [vidx, { +: [vidx, 1] }]
-                        - decl: [newest, string, { call: [vers.get, 0] }]
+                        - decl: [newest, string, { at: [vers, 0] }]
                         - decl: [nmeta, kontor.catalog.Meta, { call: [<.meta, "${<.data_dir}/exodus/${name}/${newest}"] }]
                         - decl: [tool_json, string, "false"]
                         - if: { condition: { eq: [nmeta.tool, 1] }, then: [{ set: [tool_json, "true"] }] }
@@ -294,7 +294,7 @@
             - while:
                 condition: { lt: [gidx, gpaths.len] }
                 body:
-                  - decl: [gdir, string, "${<.data_dir}/generic/${{ call: [gpaths.get, gidx] }}"]
+                  - decl: [gdir, string, "${<.data_dir}/generic/${{ at: [gpaths, gidx] }}"]
                   - set: [gbytes, { +: [gbytes, { call: [<.blob_bytes, { call: [kontor.store.read_text, "${gdir}/blob.sha256"] }] }] }]
                   - set: [gidx, { +: [gidx, 1] }]
             # OCI repositories (oci/repos/<name with "/" → "+">/tags/<tag>);
@@ -306,7 +306,7 @@
             - while:
                 condition: { lt: [ridx, repos.len] }
                 body:
-                  - decl: [stored_name, string, { call: [repos.get, ridx] }]
+                  - decl: [stored_name, string, { at: [repos, ridx] }]
                   - decl: [repo, string, { call: [stored_name.replace, "+", "/"] }]
                   - decl: [tags, list<string>, { call: [kontor.store.list_files, "${<.data_dir}/oci/repos/${stored_name}/tags"] }]
                   - if: { condition: { gt: [oci.len, 0] }, then: [{ set: [oci, "${oci},"] }] }
@@ -336,7 +336,7 @@
             - while:
                 condition: { lt: [idx, vers.len] }
                 body:
-                  - decl: [version, string, { call: [vers.get, idx] }]
+                  - decl: [version, string, { at: [vers, idx] }]
                   - decl: [vdir, string, "${<.data_dir}/exodus/${name}/${version}"]
                   - decl: [digest, string, { call: [kontor.store.read_text, "${vdir}/package.sha256"] }]
                   - decl: [vmeta, kontor.catalog.Meta, { call: [<.meta, vdir] }]
@@ -352,7 +352,7 @@
                   - set: [out, "${out}{\"version\":${{ call: [kontor.text.json_str, version] }},${{ call: [<.meta_json, vmeta] }},\"sha256\":${{ call: [kontor.text.json_str, digest] }},\"bytes\":${{ call: [<.blob_bytes, digest] }},\"protected\":${prot},\"dependencies\":${deps_json}}"]
                   - set: [idx, { +: [idx, 1] }]
             - decl: [users, string, { call: [kontor.text.json_list, { call: [<.dependents, graph, name] }] }]
-            - decl: [newest, string, { call: [vers.get, 0] }]
+            - decl: [newest, string, { at: [vers, 0] }]
             - decl: [install, string, "aiml venv <dir> install ${name} --kontor ${public_url} --version ${newest}"]
             - return: ["{\"name\":${{ call: [kontor.text.json_str, name] }},\"versions\":[${out}],\"dependents\":${users},\"install\":${{ call: [kontor.text.json_str, install] }}}"]
 
@@ -371,7 +371,7 @@
             - while:
                 condition: { lt: [idx, subs.len] }
                 body:
-                  - decl: [entry, string, { call: [subs.get, idx] }]
+                  - decl: [entry, string, { at: [subs, idx] }]
                   - decl: [edir, string, "${base}/${entry}"]
                   - decl: [ename, string, { call: [kontor.text.json_str, entry] }]
                   - decl: [epath, string, entry]
@@ -453,7 +453,7 @@
                   - while:
                       condition: { lt: [fidx, found.len] }
                       body:
-                        - decl: [hit, string, { call: [found.get, fidx] }]
+                        - decl: [hit, string, { at: [found, fidx] }]
                         - decl: [rel_len, i32, { -: [hit.len, { +: [cut, 12] }] }]
                         - if:
                             condition: { gt: [rel_len, 0] }
@@ -466,7 +466,7 @@
                   - while:
                       condition: { lt: [sidx, subs.len] }
                       body:
-                        - decl: [entry, string, { call: [subs.get, sidx] }]
+                        - decl: [entry, string, { at: [subs, sidx] }]
                         - if:
                             condition: { call: [io.exists, "${base}/${entry}/blob.sha256"] }
                             then:
@@ -483,7 +483,7 @@
             - while:
                 condition: { lt: [ridx, rels.len] }
                 body:
-                  - decl: [rel, string, { call: [rels.get, ridx] }]
+                  - decl: [rel, string, { at: [rels, ridx] }]
                   - decl: [keep, i32, 1]
                   - if:
                       condition: { gt: [match.len, 0] }
@@ -512,7 +512,7 @@
             - while:
                 condition: { lt: [kidx, stop_at] }
                 body:
-                  - decl: [key, string, { call: [keys.get, kidx] }]
+                  - decl: [key, string, { at: [keys, kidx] }]
                   - decl: [item_path, string, key]
                   - if:
                       condition: { eq: [by_published, 1] }
@@ -527,7 +527,7 @@
             - while:
                 condition: { lt: [didx, subdirs.len] }
                 body:
-                  - decl: [dir_path, string, "${lead}${{ call: [subdirs.get, didx] }}"]
+                  - decl: [dir_path, string, "${lead}${{ at: [subdirs, didx] }}"]
                   - if:
                       condition: { eq: [{ call: [kontor.catalog.visible_dir, ask.visible, dir_path] }, 1] }
                       then:
@@ -548,14 +548,14 @@
             - while:
                 condition: { lt: [pidx, projects.len] }
                 body:
-                  - decl: [name, string, { call: [projects.get, pidx] }]
+                  - decl: [name, string, { at: [projects, pidx] }]
                   - decl: [every, list<string>, { call: [<.versions_of, name, 1] }]
                   - if:
                       condition: { gt: [every.len, 0] }
                       then:
                         - decl: [live, list<string>, { call: [<.versions_of, name, 0] }]
                         - decl: [newest, string, ""]
-                        - if: { condition: { gt: [live.len, 0] }, then: [{ set: [newest, { call: [live.get, 0] }] }] }
+                        - if: { condition: { gt: [live.len, 0] }, then: [{ set: [newest, { at: [live, 0] }] }] }
                         - if: { condition: { gt: [items.len, 0] }, then: [{ set: [items, "${items},"] }] }
                         - set: [items, "${items}{\"name\":${{ call: [kontor.text.json_str, name] }},\"newest\":${{ call: [kontor.text.json_str, newest] }},\"versions\":${every.len}}"]
                   - set: [pidx, { +: [pidx, 1] }]
@@ -574,7 +574,7 @@
             - while:
                 condition: { lt: [vidx, every.len] }
                 body:
-                  - decl: [version, string, { call: [every.get, vidx] }]
+                  - decl: [version, string, { at: [every, vidx] }]
                   - decl: [keep, i32, 1]
                   - if:
                       condition: { gt: [match.len, 0] }
@@ -589,7 +589,7 @@
             - while:
                 condition: { lt: [cidx, stop_at] }
                 body:
-                  - decl: [shown, string, { call: [chosen.get, cidx] }]
+                  - decl: [shown, string, { at: [chosen, cidx] }]
                   - decl: [vdir, string, "${<.data_dir}/exodus/${name}/${shown}"]
                   - decl: [deleted, string, "true"]
                   - decl: [digest, string, ""]

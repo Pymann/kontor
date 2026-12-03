@@ -27,7 +27,7 @@
     return: string
     body:
       - decl: [out, string, ""]
-      - decl: [count, i32, { call: [yaml.size, node] }]
+      - decl: [count, i32, { call: [yaml.len, node] }]
       - decl: [idx, i32, 0]
       - while:
           condition: { lt: [idx, count] }
@@ -55,7 +55,7 @@
       - decl: [tenths, i64, { "*": [value, 10.0] }]
       - decl: [whole, i64, { /: [tenths, 10] }]
       - decl: [frac, i64, { -: [tenths, { "*": [whole, 10] }] }]
-      - return: ["${whole}.${frac} ${{ call: [units.get, unit_idx] }}"]
+      - return: ["${whole}.${frac} ${{ at: [units, unit_idx] }}"]
 
 # ── HTTP and the session ──────────────────────────────────────────────────
 
@@ -148,7 +148,7 @@
           body:
             - set: [<.token, ""]
             - set: [<.token_id, ""]
-            - call: [storage.session_remove, "kontor.session"]
+            - call: [storage.session_delete, "kontor.session"]
 
 # One row of the repository tree (web_ui.md FW-87).
 - model:

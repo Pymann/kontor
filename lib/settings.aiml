@@ -88,7 +88,7 @@
             - while:
                 condition: { lt: [idx, plist.len] }
                 body:
-                  - decl: [one, string, { call: [plist.get, idx] }]
+                  - decl: [one, string, { at: [plist, idx] }]
                   - if: { condition: { eq: [{ call: [kontor.auth.valid_prefix, one] }, 0] }, then: [{ return: ["repo '${name}': '${one}' is not a prefix below generic/, oci/ or exodus/"] }] }
                   - set: [idx, { +: [idx, 1] }]
             - return: [""]
@@ -114,20 +114,20 @@
                   - set: [<.file_anonymous, { call: [yaml.scalar, { call: [yaml.get, kauth, "anonymous"] }] }]
                   - set: [<.file_session_hours, { call: [yaml.scalar, { call: [yaml.get, kauth, "session_hours"] }] }]
                   - decl: [kroles, ref<yaml_node>, { call: [yaml.get, kroot, "roles"] }]
-                  - decl: [kcount, i32, { call: [yaml.size, kroles] }]
+                  - decl: [kcount, i32, { call: [yaml.len, kroles] }]
                   - decl: [kidx, i32, 0]
                   - while:
                       condition: { lt: [kidx, kcount] }
                       body:
-                        - call: [<.file_roles.put, { call: [yaml.key, kroles, kidx] }, { call: [kontor.auth.seq_csv, { call: [yaml.value, kroles, kidx] }] }]
+                        - call: [<.file_roles.set, { call: [yaml.key, kroles, kidx] }, { call: [kontor.auth.seq_csv, { call: [yaml.value, kroles, kidx] }] }]
                         - set: [kidx, { +: [kidx, 1] }]
                   - decl: [krepos, ref<yaml_node>, { call: [yaml.get, kroot, "repos"] }]
-                  - decl: [kpcount, i32, { call: [yaml.size, krepos] }]
+                  - decl: [kpcount, i32, { call: [yaml.len, krepos] }]
                   - decl: [kpidx, i32, 0]
                   - while:
                       condition: { lt: [kpidx, kpcount] }
                       body:
-                        - call: [<.file_repos.put, { call: [yaml.key, krepos, kpidx] }, { call: [kontor.auth.repo_csv, { call: [yaml.value, krepos, kpidx] }] }]
+                        - call: [<.file_repos.set, { call: [yaml.key, krepos, kpidx] }, { call: [kontor.auth.repo_csv, { call: [yaml.value, krepos, kpidx] }] }]
                         - set: [kpidx, { +: [kpidx, 1] }]
                   - call: [yaml.free, kdoc]
             - decl: [spath, string, { call: [<.settings_path] }]
@@ -146,20 +146,20 @@
                   - decl: [hours, i32, hours_text]
                   - set: [<.session_hours, hours]
             - decl: [rnode, ref<yaml_node>, { call: [yaml.get, root, "roles"] }]
-            - decl: [rcount, i32, { call: [yaml.size, rnode] }]
+            - decl: [rcount, i32, { call: [yaml.len, rnode] }]
             - decl: [ridx, i32, 0]
             - while:
                 condition: { lt: [ridx, rcount] }
                 body:
-                  - call: [<.roles.put, { call: [yaml.key, rnode, ridx] }, { call: [kontor.auth.seq_csv, { call: [yaml.value, rnode, ridx] }] }]
+                  - call: [<.roles.set, { call: [yaml.key, rnode, ridx] }, { call: [kontor.auth.seq_csv, { call: [yaml.value, rnode, ridx] }] }]
                   - set: [ridx, { +: [ridx, 1] }]
             - decl: [pnode, ref<yaml_node>, { call: [yaml.get, root, "repos"] }]
-            - decl: [pcount, i32, { call: [yaml.size, pnode] }]
+            - decl: [pcount, i32, { call: [yaml.len, pnode] }]
             - decl: [pidx, i32, 0]
             - while:
                 condition: { lt: [pidx, pcount] }
                 body:
-                  - call: [<.repos.put, { call: [yaml.key, pnode, pidx] }, { call: [kontor.auth.repo_csv, { call: [yaml.value, pnode, pidx] }] }]
+                  - call: [<.repos.set, { call: [yaml.key, pnode, pidx] }, { call: [kontor.auth.repo_csv, { call: [yaml.value, pnode, pidx] }] }]
                   - set: [pidx, { +: [pidx, 1] }]
             - call: [yaml.free, doc]
 
@@ -175,48 +175,48 @@
             - while:
                 condition: { lt: [pidx, previous.len] }
                 body:
-                  - decl: [gone, string, { call: [previous.get, pidx] }]
+                  - decl: [gone, string, { at: [previous, pidx] }]
                   - if:
-                      condition: { eq: [{ call: [<.roles.contains, gone] }, 0] }
+                      condition: { eq: [{ call: [<.roles.has, gone] }, 0] }
                       then:
                         - if:
-                            condition: { eq: [{ call: [<.file_roles.contains, gone] }, 1] }
+                            condition: { eq: [{ call: [<.file_roles.has, gone] }, 1] }
                             then:
-                              - call: [acl.roles.put, gone, { call: [<.file_roles.get, gone] }]
+                              - call: [acl.roles.set, gone, { call: [<.file_roles.get, gone] }]
                             else:
-                              - if: { condition: { eq: [{ call: [acl.roles.contains, gone] }, 1] }, then: [{ call: [acl.roles.remove, gone] }] }
+                              - if: { condition: { eq: [{ call: [acl.roles.has, gone] }, 1] }, then: [{ call: [acl.roles.delete, gone] }] }
                   - set: [pidx, { +: [pidx, 1] }]
             - decl: [names, list<string>, { call: [<.roles.keys] }]
             - decl: [idx, i32, 0]
             - while:
                 condition: { lt: [idx, names.len] }
                 body:
-                  - decl: [rname, string, { call: [names.get, idx] }]
-                  - call: [acl.roles.put, rname, { call: [<.roles.get, rname] }]
+                  - decl: [rname, string, { at: [names, idx] }]
+                  - call: [acl.roles.set, rname, { call: [<.roles.get, rname] }]
                   - set: [idx, { +: [idx, 1] }]
             # repos the same way: gone ones fall back to kontor.yaml or vanish
             - decl: [gidx, i32, 0]
             - while:
                 condition: { lt: [gidx, previous_repos.len] }
                 body:
-                  - decl: [gone_repo, string, { call: [previous_repos.get, gidx] }]
+                  - decl: [gone_repo, string, { at: [previous_repos, gidx] }]
                   - if:
-                      condition: { eq: [{ call: [<.repos.contains, gone_repo] }, 0] }
+                      condition: { eq: [{ call: [<.repos.has, gone_repo] }, 0] }
                       then:
                         - if:
-                            condition: { eq: [{ call: [<.file_repos.contains, gone_repo] }, 1] }
+                            condition: { eq: [{ call: [<.file_repos.has, gone_repo] }, 1] }
                             then:
-                              - call: [acl.repos.put, gone_repo, { call: [<.file_repos.get, gone_repo] }]
+                              - call: [acl.repos.set, gone_repo, { call: [<.file_repos.get, gone_repo] }]
                             else:
-                              - if: { condition: { eq: [{ call: [acl.repos.contains, gone_repo] }, 1] }, then: [{ call: [acl.repos.remove, gone_repo] }] }
+                              - if: { condition: { eq: [{ call: [acl.repos.has, gone_repo] }, 1] }, then: [{ call: [acl.repos.delete, gone_repo] }] }
                   - set: [gidx, { +: [gidx, 1] }]
             - decl: [rnames, list<string>, { call: [<.repos.keys] }]
             - decl: [ridx, i32, 0]
             - while:
                 condition: { lt: [ridx, rnames.len] }
                 body:
-                  - decl: [pname, string, { call: [rnames.get, ridx] }]
-                  - call: [acl.repos.put, pname, { call: [<.repos.get, pname] }]
+                  - decl: [pname, string, { at: [rnames, ridx] }]
+                  - call: [acl.repos.set, pname, { call: [<.repos.get, pname] }]
                   - set: [ridx, { +: [ridx, 1] }]
 
       - def:
@@ -237,13 +237,13 @@
             - while:
                 condition: { lt: [didx, dirs.len] }
                 body:
-                  - decl: [dir, string, "${<.data_dir}/auth/${{ call: [dirs.get, didx] }}"]
+                  - decl: [dir, string, "${<.data_dir}/auth/${{ at: [dirs, didx] }}"]
                   - decl: [files, list<string>, { call: [kontor.store.list_files, dir] }]
                   - decl: [idx, i32, 0]
                   - while:
                       condition: { lt: [idx, files.len] }
                       body:
-                        - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse_file, "${dir}/${{ call: [files.get, idx] }}"] }]
+                        - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse_file, "${dir}/${{ at: [files, idx] }}"] }]
                         - decl: [root, ptr<yaml_node>, { call: [yaml.root, doc] }]
                         - decl: [csv, string, { call: [kontor.auth.seq_csv, { call: [yaml.get, root, "roles"] }] }]
                         - decl: [who, string, { call: [yaml.scalar, { call: [yaml.get, root, "name"] }] }]
@@ -255,7 +255,7 @@
                         - while:
                             condition: { lt: [hidx, held_raw.len] }
                             body:
-                              - call: [held.push, { call: [<.base_role, { call: [held_raw.get, hidx] }] }]
+                              - call: [held.push, { call: [<.base_role, { at: [held_raw, hidx] }] }]
                               - set: [hidx, { +: [hidx, 1] }]
                         - if:
                             condition: { and: [{ ge: [{ call: [held.index_of, role] }, 0] }, { lt: [{ call: [out.index_of, who] }, 0] }] }
@@ -270,7 +270,7 @@
                 condition: { lt: [oidx, out.len] }
                 body:
                   - if: { condition: { gt: [text.len, 0] }, then: [{ set: [text, "${text}, "] }] }
-                  - set: [text, "${text}${{ call: [out.get, oidx] }}"]
+                  - set: [text, "${text}${{ at: [out, oidx] }}"]
                   - set: [oidx, { +: [oidx, 1] }]
             - return: [text]
 
@@ -296,7 +296,7 @@
             - decl: [has_roles, i32, 0]
             - if: { condition: { eq: [{ call: [yaml.kind, rnode] }, yaml.mapping] }, then: [{ set: [has_roles, 1] }] }
             - decl: [new_roles, map<string:string>]
-            - decl: [rcount, i32, { call: [yaml.size, rnode] }]
+            - decl: [rcount, i32, { call: [yaml.len, rnode] }]
             - decl: [ridx, i32, 0]
             - while:
                 condition: { and: [{ eq: [has_roles, 1] }, { lt: [ridx, rcount] }] }
@@ -323,20 +323,20 @@
                   - while:
                       condition: { lt: [aidx, acts.len] }
                       body:
-                        - decl: [act, string, { call: [acts.get, aidx] }]
+                        - decl: [act, string, { at: [acts, aidx] }]
                         - if:
                             condition: { eq: [{ call: [<.is_action, act, acl] }, 0] }
                             then:
                               - call: [yaml.free, doc]
                               - return: ["400 unknown action '${act}' in role '${rname}' (read, write, delete, admin, webhook_admin, *; read, write, delete and * also as <action>@<repo or prefix>)"]
                         - set: [aidx, { +: [aidx, 1] }]
-                  - call: [new_roles.put, rname, csv]
+                  - call: [new_roles.set, rname, csv]
                   - set: [ridx, { +: [ridx, 1] }]
             - decl: [pnode, ref<yaml_node>, { call: [yaml.get, root, "repos"] }]
             - decl: [has_repos, i32, 0]
             - if: { condition: { eq: [{ call: [yaml.kind, pnode] }, yaml.mapping] }, then: [{ set: [has_repos, 1] }] }
             - decl: [new_repos, map<string:string>]
-            - decl: [pcount, i32, { call: [yaml.size, pnode] }]
+            - decl: [pcount, i32, { call: [yaml.len, pnode] }]
             - decl: [pidx, i32, 0]
             - while:
                 condition: { and: [{ eq: [has_repos, 1] }, { lt: [pidx, pcount] }] }
@@ -349,7 +349,7 @@
                       then:
                         - call: [yaml.free, doc]
                         - return: ["400 ${pprob}"]
-                  - call: [new_repos.put, pname, pcsv]
+                  - call: [new_repos.set, pname, pcsv]
                   - set: [pidx, { +: [pidx, 1] }]
             - call: [yaml.free, doc]
             - if:
@@ -374,9 +374,9 @@
                   - while:
                       condition: { lt: [cidx, current.len] }
                       body:
-                        - decl: [old_role, string, { call: [current.get, cidx] }]
+                        - decl: [old_role, string, { at: [current, cidx] }]
                         - if:
-                            condition: { and: [{ eq: [{ call: [new_roles.contains, old_role] }, 0] }, { eq: [{ call: [<.file_roles.contains, old_role] }, 0] }] }
+                            condition: { and: [{ eq: [{ call: [new_roles.has, old_role] }, 0] }, { eq: [{ call: [<.file_roles.has, old_role] }, 0] }] }
                             then:
                               - decl: [holders, string, { call: [<.users_of, old_role] }]
                               - if:
@@ -391,9 +391,9 @@
                   - decl: [known, i32, 0]
                   - decl: [anon_role, string, { call: [<.base_role, new_anon] }]
                   - if: { condition: { eq: [{ call: [<.is_builtin, anon_role] }, 1] }, then: [{ set: [known, 1] }] }
-                  - if: { condition: { eq: [{ call: [new_roles.contains, anon_role] }, 1] }, then: [{ set: [known, 1] }] }
-                  - if: { condition: { eq: [{ call: [<.file_roles.contains, anon_role] }, 1] }, then: [{ set: [known, 1] }] }
-                  - if: { condition: { and: [{ eq: [has_roles, 0] }, { eq: [{ call: [<.roles.contains, anon_role] }, 1] }] }, then: [{ set: [known, 1] }] }
+                  - if: { condition: { eq: [{ call: [new_roles.has, anon_role] }, 1] }, then: [{ set: [known, 1] }] }
+                  - if: { condition: { eq: [{ call: [<.file_roles.has, anon_role] }, 1] }, then: [{ set: [known, 1] }] }
+                  - if: { condition: { and: [{ eq: [has_roles, 0] }, { eq: [{ call: [<.roles.has, anon_role] }, 1] }] }, then: [{ set: [known, 1] }] }
                   - if:
                       condition: { neq: [anon_role, new_anon] }
                       then:
@@ -414,15 +414,15 @@
                   - while:
                       condition: { lt: [bidx, before.len] }
                       body:
-                        - call: [<.roles.remove, { call: [before.get, bidx] }]
+                        - call: [<.roles.delete, { at: [before, bidx] }]
                         - set: [bidx, { +: [bidx, 1] }]
                   - decl: [nnames, list<string>, { call: [new_roles.keys] }]
                   - decl: [nidx, i32, 0]
                   - while:
                       condition: { lt: [nidx, nnames.len] }
                       body:
-                        - decl: [nname, string, { call: [nnames.get, nidx] }]
-                        - call: [<.roles.put, nname, { call: [new_roles.get, nname] }]
+                        - decl: [nname, string, { at: [nnames, nidx] }]
+                        - call: [<.roles.set, nname, { call: [new_roles.get, nname] }]
                         - set: [nidx, { +: [nidx, 1] }]
             - if:
                 condition: { eq: [has_repos, 1] }
@@ -431,15 +431,15 @@
                   - while:
                       condition: { lt: [bpidx, before_repos.len] }
                       body:
-                        - call: [<.repos.remove, { call: [before_repos.get, bpidx] }]
+                        - call: [<.repos.delete, { at: [before_repos, bpidx] }]
                         - set: [bpidx, { +: [bpidx, 1] }]
                   - decl: [npnames, list<string>, { call: [new_repos.keys] }]
                   - decl: [npidx, i32, 0]
                   - while:
                       condition: { lt: [npidx, npnames.len] }
                       body:
-                        - decl: [npname, string, { call: [npnames.get, npidx] }]
-                        - call: [<.repos.put, npname, { call: [new_repos.get, npname] }]
+                        - decl: [npname, string, { at: [npnames, npidx] }]
+                        - call: [<.repos.set, npname, { call: [new_repos.get, npname] }]
                         - set: [npidx, { +: [npidx, 1] }]
             - call: [<.save]
             - call: [<.apply, acl, before, before_repos]
@@ -456,7 +456,7 @@
             - while:
                 condition: { lt: [idx, names.len] }
                 body:
-                  - decl: [rname, string, { call: [names.get, idx] }]
+                  - decl: [rname, string, { at: [names, idx] }]
                   - if: { condition: { gt: [out.len, 0] }, then: [{ set: [out, "${out},"] }] }
                   - set: [out, "${out}${{ call: [kontor.text.json_str, rname] }}:${{ call: [kontor.auth.csv_json, { call: [source.get, rname] }] }}"]
                   - set: [idx, { +: [idx, 1] }]
@@ -496,11 +496,11 @@
             - while:
                 condition: { lt: [idx, names.len] }
                 body:
-                  - decl: [rname, string, { call: [names.get, idx] }]
+                  - decl: [rname, string, { at: [names, idx] }]
                   - if:
                       condition: { eq: [{ call: [<.is_builtin, rname] }, 0] }
                       then:
-                        - call: [custom.put, rname, { call: [acl.roles.get, rname] }]
+                        - call: [custom.set, rname, { call: [acl.roles.get, rname] }]
                   - set: [idx, { +: [idx, 1] }]
             - decl: [eff_repos, map<string:string>]
             - decl: [pnames, list<string>, { call: [acl.repos.keys] }]
@@ -508,7 +508,7 @@
             - while:
                 condition: { lt: [pidx, pnames.len] }
                 body:
-                  - decl: [pname, string, { call: [pnames.get, pidx] }]
-                  - call: [eff_repos.put, pname, { call: [acl.repos.get, pname] }]
+                  - decl: [pname, string, { at: [pnames, pidx] }]
+                  - call: [eff_repos.set, pname, { call: [acl.repos.get, pname] }]
                   - set: [pidx, { +: [pidx, 1] }]
             - return: ["{\"public_url\":${{ call: [kontor.text.json_str, effective_url] }},\"anonymous\":${{ call: [kontor.text.json_str, acl.anonymous_role] }},\"session_hours\":${acl.session_hours},\"roles\":${{ call: [<.roles_json, custom] }},\"repos\":${{ call: [<.roles_json, eff_repos] }},\"source\":{\"public_url\":\"${src_url}\",\"anonymous\":\"${src_anon}\",\"session_hours\":\"${src_hours}\"}}"]
