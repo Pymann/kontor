@@ -130,7 +130,7 @@ jobs:
           cd ~/emsdk
           [ -x upstream/emscripten/emcc ] || ./emsdk install "$v"
           ./emsdk activate "$v"
-          echo "EMCC=$HOME/emsdk/upstream/emscripten/emcc" >> "$GITHUB_ENV"
+          echo "EMXX=$HOME/emsdk/upstream/emscripten/em++" >> "$GITHUB_ENV"
           echo "EM_CONFIG=$HOME/emsdk/.emscripten" >> "$GITHUB_ENV"
 
       - name: Build kontor
