@@ -194,7 +194,9 @@ exists under `/api/v1/…`; `/generic/…` and `/exodus/…` have `/api/v1/` ali
   is checked locally first (break-glass admin), then against the directory —
   DN template (`user_dn: "uid={user},…"`) or search-then-bind
   (`search_base` + `search_filter`, service account `bind_dn` +
-  `bind_password_file`).  Input goes through `ldap.escape_dn` /
+  `bind_password_file`).  `start_tls: true` (or `1`) upgrades an `ldap://`
+  connection to TLS before the first bind; if that fails, the login fails —
+  there is no fallback to plain text.  Input goes through `ldap.escape_dn` /
   `ldap.escape_filter`; an empty password never reaches the directory.
 - **SAML 2.0** (`identity_sources: [..., saml]`): `GET /api/v1/sso/saml/login?relay=/path`
   redirects to the IdP; `POST /api/v1/sso/saml/acs` verifies the signed
@@ -226,7 +228,7 @@ auth:
   identity_sources: [local]              # or [local, ldap, saml]
   # default_role: reader                 # every LDAP/SAML user
   # group_roles: { devs: writer }        # directory/IdP group → role
-  # ldap: { url: "ldap://dir:389", user_dn: "uid={user},ou=people,dc=example,dc=org", group_attr: memberOf }
+  # ldap: { url: "ldap://dir:389", start_tls: true, user_dn: "uid={user},ou=people,dc=example,dc=org", group_attr: memberOf }
   # saml: { idp_sso_url: …, idp_cert_file: …, sp_entity_id: …, acs_url: …, idp_entity_id: …, group_attr: groups }
 roles:                                   # added to / overriding the built-ins (groups)
   ci: [read, write]
