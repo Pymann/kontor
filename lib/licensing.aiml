@@ -169,10 +169,16 @@
                 then:
                   - decl: [request, http_request_handle, xch.req]
                   - decl: [peer, map<string:string>, { call: [request.peer_cert] }]
+                  # No client certificate: an empty map, and get on a key it
+                  # does not hold is not a string - ask has first.
                   - if:
-                      condition: { eq: [{ call: [<.run_certs.is_ours, { call: [peer.get, "issuer_cn"] }] }, 1] }
+                      condition: { call: [peer.has, "issuer_cn"] }
                       then:
-                        - return: [{ call: [<.run_certs.principal_of, { call: [peer.get, "serial"] }, { call: [peer.get, "uris"] }] }]
+                        - decl: [issuer_cn, string, { call: [peer.get, "issuer_cn"] }]
+                        - if:
+                            condition: { eq: [{ call: [<.run_certs.is_ours, issuer_cn] }, 1] }
+                            then:
+                              - return: [{ call: [<.run_certs.principal_of, { call: [peer.get, "serial"] }, { call: [peer.get, "uris"] }] }]
             - return: [{ call: [<.authenticate, acl, header] }]
 
       # acl.authenticate, plus license keys (LIC-31): a known key is a
