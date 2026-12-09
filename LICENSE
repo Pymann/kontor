@@ -80,7 +80,7 @@ License under Section 3.
 5. Third-party components
 
   Parts of the Software or its dependencies (for example the aiml compiler
-  and runtime, the exodus build tool, OpenSSL) are licensed by their
+  and runtime, OpenSSL) are licensed by their
   owners under their own licenses. This license does not change those
   licenses, and nothing in it restricts rights You have under them.
 

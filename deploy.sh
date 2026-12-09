@@ -16,7 +16,7 @@
 #   ./deploy.sh --verify     only check the running service from here
 #   ./deploy.sh --remove     stop the service and remove the unit (data/ stays)
 #
-# Local requirements: a built ./kontor (exodus build), ssh, rsync, openssl.
+# Local requirements: a built ./kontor (aiml build), ssh, rsync, openssl.
 # Remote: Ubuntu/Debian with sudo, the same or a newer glibc than locally.
 set -euo pipefail
 
@@ -78,7 +78,7 @@ RSYNC_SSH="ssh ${SSH_OPTS[*]}"
 check_local() {
     command -v rsync  >/dev/null || die "rsync is missing (sudo apt install rsync)"
     command -v openssl >/dev/null || die "openssl is missing"
-    [[ -x ./kontor ]] || die "./kontor is missing; build it first: . <venv>/env && exodus build"
+    [[ -x ./kontor ]] || die "./kontor is missing; build it first: . <venv>/env && aiml build"
     local missing; missing=$(ldd ./kontor | grep 'not found' || true)
     [[ -z "$missing" ]] || die "libraries missing locally:\n$missing"
     info "local ok: ./kontor $(stat -c %y ./kontor | cut -d. -f1), $(ldd ./kontor | grep -c '=> /') libraries"

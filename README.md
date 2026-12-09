@@ -10,7 +10,7 @@ The name: a *Kontor* was a trading post of the Hanseatic League — where goods
 were received, booked, stored and passed on.  (Formerly named *museum*.)
 
 Status: prototype. Two repository types — **generic** (any file) and
-**exodus** (projects built with [Exodus](https://github.com/Pymann/exodus)).
+**exodus** (aiml projects: an `exodus.json` manifest and the package `aiml build` made of it).
 
 ## Why
 
@@ -18,7 +18,7 @@ Classic repositories store artifacts but have only a vague idea of who uses
 them. kontor reads the `exodus.json` manifest of every project version and
 keeps a dependency graph over the newest versions:
 
-- **project edges** from `dependencies` (other Exodus projects)
+- **project edges** from `dependencies` (other projects in kontor)
 - **system edges** from `apt_packages` (pinned apt packages with versions)
 
 From that graph it answers two questions:
@@ -26,8 +26,7 @@ From that graph it answers two questions:
 1. *A new version of X was published — what has to be rebuilt, in which order?*
 2. *System package Y moved to version Z — which projects pin another version?*
 
-Exodus itself only rebuilds within one project (see `doc/dependency_resolution_report.md`
-in the Exodus repo); kontor is the cross-project layer.
+`aiml build` only rebuilds within one project; kontor is the cross-project layer.
 
 ## Run
 
@@ -540,4 +539,4 @@ days) and private, non-commercial use are free. Any production use requires a
 commercial license: **EUR 5,000 per year** per organization (plus VAT), only as a bundle covering cosmos, ufo and kontor together.
 Contact: [n.ehrhardt88@gmail.com](mailto:n.ehrhardt88@gmail.com).
 
-Dependencies such as aiml and exodus keep their own licenses (MIT).
+Dependencies such as aiml keep their own licenses (MIT).
