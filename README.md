@@ -302,6 +302,27 @@ Checked by `tests/tls.sh`: HTTPS health and registry round-trip against a privat
 CA with an IP-SAN cert, plain HTTP refused on the TLS port, `413` at the body cap,
 mTLS with and without a client cert, and the three fail-closed exits.
 
+### Run certificates
+
+With TLS on, kontor also issues **short-lived client certificates** from its own CA,
+so a build step can upload without a permanent token on the build machine
+([doc/spec/run_certs.md](doc/spec/run_certs.md)):
+
+- `POST /api/v1/run-certs {"csr", "scope", "ttl_s"}`: the caller needs `write` on the
+  whole scope; kontor signs only the CSR's key, for `scope` and at most
+  `run_certs.max_ttl_s` (default 3600).
+- A request that comes with such a certificate and no `Authorization` header is the
+  caller `cert:<serial>` with `writer@<scope>`: it may read and upload there and do
+  nothing else.
+- `DELETE /api/v1/run-certs/<serial>` revokes one; `GET /api/v1/run-certs/ca` is the
+  trust bundle.
+- The CA lives in `<data>/run-ca/` (30 days, renewed at start below 7 days left; the
+  old one stays trusted until it ends).  The listener asks for a client certificate
+  but does not require one, so every other client works as before.
+  `run_certs: { enabled: false }` switches it off.
+
+Checked by `tests/run_certs.sh`.
+
 ### Registry
 
 OCI Distribution Spec v1.1 under `/v2/`, tested with skopeo

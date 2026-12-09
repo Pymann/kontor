@@ -1,0 +1,318 @@
+# kontor.runcerts — short-lived client certificates for build runs
+# (doc/spec/run_certs.md; cosmos doc/spec/112 §112.10).
+#
+# A build server (cosmosd) asks for a certificate per run with its own token:
+# the run's agent made the key and sent only a CSR.  kontor signs it for a
+# scope (a prefix such as generic/cosmos/<job>) and for minutes, and later
+# takes a request that came with it as the caller `cert:<serial>` with the
+# rights of `writer@<scope>`.
+#
+# Storage, below <data>/run-ca/ (kontor's own user only):
+#   ca.crt, ca.key       the issuing CA (P-256), 30 days; ca.key is 0600
+#   old-<serial>.crt     earlier CAs, kept until their notAfter (RC-03)
+#   trust.pem            ca.crt + the old ones: the bundle the TLS listener
+#                        verifies client certificates against
+#   issued               "<serial> <not_after> <revoked 0|1> <scope>" per line,
+#                        every certificate until its notAfter (RC-06)
+#
+# Everything here runs under kontor's global lock (kontor.aiml).
+#
+# Static-Check (aiml spec/49 §14): 1 model, 1 class.
+
+- namespace: kontor.runcerts
+
+- import: "text.aiml"
+- import: "store.aiml"
+- import: "auth.aiml"
+
+- model:
+    name: Issued
+    fields:
+      - [done, i32, 0]
+      - [error, string, ""]
+      - [serial, string, ""]
+      - [not_after, string, ""]
+      - [cert, string, ""]
+
+- class:
+    name: RunCerts
+    members:
+      - [data_dir, string, "./data", { access: public }]
+      - [enabled, i32, 0, { access: public }]
+      - [max_ttl_s, i32, 3600, { access: public }]
+      - [ca_cert, string, "", { access: public }]
+      - [ca_key, string, ""]
+      # serial → "<not_after> <revoked> <scope>"
+      - [issued, map<string:string>]
+    methods:
+      - def:
+          name: dir
+          return: string
+          body:
+            - return: ["${<.data_dir}/run-ca"]
+
+      - def:
+          name: trust_path
+          access: public
+          return: string
+          body:
+            - return: ["${{ call: [<.dir] }}/trust.pem"]
+
+      # The CA name carries a stamp so two generations are told apart in logs.
+      - def:
+          name: make_ca
+          return: i32
+          body:
+            - decl: [stamp, i64, { call: [time.now] }]
+            - decl: [fresh, map<string:string>, { call: [x509.new_ca, "kontor-run-ca-${stamp}", 30] }]
+            - decl: [fresh_ok, string, { call: [fresh.get, "ok"] }]
+            - if:
+                condition: { neq: [fresh_ok, "1"] }
+                then:
+                  - call: [log.error, "run_certs: cannot make the issuing CA: ${{ call: [fresh.get, \"error\"] }}"]
+                  - return: [-1]
+            - decl: [where, string, { call: [<.dir] }]
+            # The old CA stays trusted until its own end (RC-03).
+            - if:
+                condition: { gt: [<.ca_cert.len, 0] }
+                then:
+                  - decl: [old_info, map<string:string>, { call: [x509.info, <.ca_cert] }]
+                  - decl: [old_serial, string, { call: [old_info.get, "serial"] }]
+                  - call: [kontor.store.write_text, <.data_dir, where, "old-${old_serial}.crt", <.ca_cert]
+            - set: [<.ca_key, { call: [fresh.get, "key"] }]
+            - set: [<.ca_cert, { call: [fresh.get, "cert"] }]
+            - call: [kontor.store.write_text, <.data_dir, where, "ca.key", <.ca_key]
+            - call: [fsmeta.chmod, "${where}/ca.key", 384]
+            - call: [kontor.store.write_text, <.data_dir, where, "ca.crt", <.ca_cert]
+            - call: [log.info, "run_certs: new issuing CA ${{ call: [fresh.get, \"cn\"] }}, until ${{ call: [fresh.get, \"not_after\"] }}"]
+            - return: [0]
+
+      # trust.pem = ca.crt + every old CA that has not ended; ended ones go.
+      - def:
+          name: write_trust
+          body:
+            - decl: [where, string, { call: [<.dir] }]
+            - decl: [bundle, string, <.ca_cert]
+            - decl: [now_s, i64, { /: [{ call: [time.now] }, 1000] }]
+            - decl: [files, list<string>, { call: [kontor.store.list_files, where] }]
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, files.len] }
+                body:
+                  - decl: [fname, string, { at: [files, idx] }]
+                  - set: [idx, { +: [idx, 1] }]
+                  - if:
+                      condition: { eq: [{ call: [fname.starts_with, "old-"] }, 1] }
+                      then:
+                        - decl: [old_pem, string, { call: [kontor.store.read_text, "${where}/${fname}"] }]
+                        - decl: [old_info, map<string:string>, { call: [x509.info, old_pem] }]
+                        - decl: [end_txt, string, { call: [old_info.get, "not_after"] }]
+                        - decl: [end_s, i64, end_txt]
+                        - if:
+                            condition: { le: [end_s, now_s] }
+                            then:
+                              - call: [io.remove, "${where}/${fname}"]
+                            else:
+                              - set: [bundle, "${bundle}${old_pem}"]
+            - call: [kontor.store.write_text, <.data_dir, where, "trust.pem", bundle]
+
+      # Loads or makes the CA (renewed when it has less than 7 days left,
+      # RC-02), writes the trust bundle and reads the issued list.  "" = ready.
+      - def:
+          name: setup
+          access: public
+          args: [[data_dir, string], [max_ttl_s, i32]]
+          return: string
+          body:
+            - set: [<.data_dir, data_dir]
+            - set: [<.max_ttl_s, max_ttl_s]
+            - decl: [where, string, { call: [<.dir] }]
+            - call: [io.mkdir_all, where]
+            - set: [<.ca_cert, { call: [kontor.store.read_text, "${where}/ca.crt"] }]
+            - set: [<.ca_key, { call: [kontor.store.read_text, "${where}/ca.key"] }]
+            - decl: [renew, i32, 0]
+            - if:
+                condition: { or: [{ eq: [<.ca_cert.len, 0] }, { eq: [<.ca_key.len, 0] }] }
+                then:
+                  - set: [renew, 1]
+                else:
+                  - decl: [cur, map<string:string>, { call: [x509.info, <.ca_cert] }]
+                  - decl: [cur_ok, string, { call: [cur.get, "ok"] }]
+                  - decl: [end_txt, string, { call: [cur.get, "not_after"] }]
+                  - decl: [end_s, i64, end_txt]
+                  - decl: [now_s, i64, { /: [{ call: [time.now] }, 1000] }]
+                  - if: { condition: { neq: [cur_ok, "1"] }, then: [{ set: [renew, 1] }] }
+                  - if: { condition: { lt: [{ -: [end_s, now_s] }, 604800] }, then: [{ set: [renew, 1] }] }
+            - if:
+                condition: { eq: [renew, 1] }
+                then:
+                  - if: { condition: { neq: [{ call: [<.make_ca] }, 0] }, then: [{ return: ["run_certs: cannot make the issuing CA"] }] }
+            - call: [<.write_trust]
+            - call: [<.load_issued]
+            - set: [<.enabled, 1]
+            - return: [""]
+
+      - def:
+          name: load_issued
+          body:
+            - call: [<.issued.clear]
+            - decl: [text, string, { call: [kontor.store.read_text, "${{ call: [<.dir] }}/issued"] }]
+            - decl: [rows, list<string>, { call: [text.split, "\n"] }]
+            - decl: [now_s, i64, { /: [{ call: [time.now] }, 1000] }]
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, rows.len] }
+                body:
+                  - decl: [row, string, { at: [rows, idx] }]
+                  - set: [idx, { +: [idx, 1] }]
+                  - decl: [parts, list<string>, { call: [row.split, " "] }]
+                  - if:
+                      condition: { ge: [parts.len, 4] }
+                      then:
+                        - decl: [end_txt, string, { at: [parts, 1] }]
+                        - decl: [end_s, i64, end_txt]
+                        - if:
+                            condition: { gt: [end_s, now_s] }
+                            then:
+                              - call: [<.issued.set, { at: [parts, 0] }, "${end_txt} ${{ at: [parts, 2] }} ${{ at: [parts, 3] }}"]
+
+      # Writes the issued list, dropping what has ended.
+      - def:
+          name: save_issued
+          body:
+            - decl: [now_s, i64, { /: [{ call: [time.now] }, 1000] }]
+            - decl: [out, string, ""]
+            - decl: [gone, list<string>]
+            - decl: [serials, list<string>, { call: [<.issued.keys] }]
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, serials.len] }
+                body:
+                  - decl: [serial, string, { at: [serials, idx] }]
+                  - set: [idx, { +: [idx, 1] }]
+                  - decl: [rest, string, { call: [<.issued.get, serial] }]
+                  - decl: [cut, i32, { call: [rest.index_of, " "] }]
+                  - decl: [end_txt, string, { call: [rest.substr, 0, cut] }]
+                  - decl: [end_s, i64, end_txt]
+                  - if:
+                      condition: { le: [end_s, now_s] }
+                      then:
+                        - call: [gone.push, serial]
+                      else:
+                        - set: [out, "${out}${serial} ${rest}\n"]
+            - decl: [gix, i32, 0]
+            - while:
+                condition: { lt: [gix, gone.len] }
+                body:
+                  - call: [<.issued.delete, { at: [gone, gix] }]
+                  - set: [gix, { +: [gix, 1] }]
+            - call: [kontor.store.write_text, <.data_dir, { call: [<.dir] }, "issued", out]
+
+      # The URI a certificate for `scope` carries (RC-04).
+      - def:
+          name: scope_uri
+          access: public
+          args: [[scope, string]]
+          return: string
+          body:
+            - return: ["kontor:run-cert?scope=${scope}"]
+
+      # Signs `csr` for `scope` and `ttl_s` seconds.  The caller has checked
+      # that it may write the whole scope (RC-05).
+      - def:
+          name: issue
+          access: public
+          args: [[csr, string], [scope, string], [ttl_s, i32]]
+          return: kontor.runcerts.Issued
+          body:
+            - decl: [out, kontor.runcerts.Issued]
+            - if:
+                condition: { eq: [<.enabled, 0] }
+                then:
+                  - set: [out.error, "run certificates are off (they need a tls: block)"]
+                  - return: [out]
+            - decl: [ttl, i64, ttl_s]
+            - decl: [signed, map<string:string>, { call: [x509.sign_csr, csr, <.ca_cert, <.ca_key, "run-cert", { call: [<.scope_uri, scope] }, ttl] }]
+            - decl: [signed_ok, string, { call: [signed.get, "ok"] }]
+            - if:
+                condition: { neq: [signed_ok, "1"] }
+                then:
+                  - set: [out.error, { call: [signed.get, "error"] }]
+                  - return: [out]
+            - set: [out.done, 1]
+            - set: [out.serial, { call: [signed.get, "serial"] }]
+            - set: [out.not_after, { call: [signed.get, "not_after"] }]
+            - set: [out.cert, { call: [signed.get, "cert"] }]
+            - call: [<.issued.set, out.serial, "${out.not_after} 0 ${scope}"]
+            - call: [<.save_issued]
+            - return: [out]
+
+      # The scope a known serial was issued for, "" when kontor does not know it.
+      - def:
+          name: scope_of
+          access: public
+          args: [[serial, string]]
+          return: string
+          body:
+            - if: { condition: { eq: [{ call: [<.issued.has, serial] }, 0] }, then: [{ return: [""] }] }
+            - decl: [rest, string, { call: [<.issued.get, serial] }]
+            - decl: [parts, list<string>, { call: [rest.split, " "] }]
+            - if: { condition: { lt: [parts.len, 3] }, then: [{ return: [""] }] }
+            - return: [{ at: [parts, 2] }]
+
+      # Marks `serial` revoked (RC-07).  1 = done, 0 = unknown.
+      - def:
+          name: revoke
+          access: public
+          args: [[serial, string]]
+          return: i32
+          body:
+            - decl: [scope, string, { call: [<.scope_of, serial] }]
+            - if: { condition: { eq: [scope.len, 0] }, then: [{ return: [0] }] }
+            - decl: [rest, string, { call: [<.issued.get, serial] }]
+            - decl: [cut, i32, { call: [rest.index_of, " "] }]
+            - decl: [end_txt, string, { call: [rest.substr, 0, cut] }]
+            - call: [<.issued.set, serial, "${end_txt} 1 ${scope}"]
+            - call: [<.save_issued]
+            - return: [1]
+
+      # Whether a verified client certificate is one of ours: issued by the
+      # run CA (any generation still trusted).  Such a certificate is judged
+      # here and nowhere else; others (tls.client_ca_file) are not ours.
+      - def:
+          name: is_ours
+          access: public
+          args: [[issuer_cn, string]]
+          return: i32
+          body:
+            - if: { condition: { eq: [<.enabled, 0] }, then: [{ return: [0] }] }
+            - return: [{ call: [issuer_cn.starts_with, "kontor-run-ca-"] }]
+
+      # The caller for a run certificate (RC-06): `cert:<serial>` with
+      # writer@<scope>, when kontor issued it, did not revoke it, it has not
+      # ended and its URI names the scope on record.  Otherwise valid=0.
+      - def:
+          name: principal_of
+          access: public
+          static_off: ["str_cmp"]
+          args: [[serial, string], [uris, string]]
+          return: kontor.auth.Principal
+          body:
+            - decl: [who, kontor.auth.Principal]
+            - if: { condition: { eq: [{ call: [<.issued.has, serial] }, 0] }, then: [{ return: [who] }] }
+            - decl: [rest, string, { call: [<.issued.get, serial] }]
+            - decl: [parts, list<string>, { call: [rest.split, " "] }]
+            - if: { condition: { lt: [parts.len, 3] }, then: [{ return: [who] }] }
+            - decl: [end_txt, string, { at: [parts, 0] }]
+            - decl: [revoked, string, { at: [parts, 1] }]
+            - decl: [scope, string, { at: [parts, 2] }]
+            - decl: [end_s, i64, end_txt]
+            - decl: [now_s, i64, { /: [{ call: [time.now] }, 1000] }]
+            - if: { condition: { le: [end_s, now_s] }, then: [{ return: [who] }] }
+            - if: { condition: { neq: [revoked, "0"] }, then: [{ return: [who] }] }
+            - if: { condition: { neq: [uris, { call: [<.scope_uri, scope] }] }, then: [{ return: [who] }] }
+            - set: [who.valid, 1]
+            - set: [who.name, "cert:${serial}"]
+            - set: [who.kind, "cert"]
+            - set: [who.roles, "writer@${scope}"]
+            - return: [who]

@@ -1,0 +1,120 @@
+# kontor.runcertapi — the endpoints of run certificates (doc/spec/run_certs.md).
+# Free functions over the RepositoryApi, so lib/api.aiml stays under the
+# file-size limit (aiml spec/49 §3); kontor.aiml routes to them under the lock.
+#
+# Static-Check (aiml spec/49 §14): no class, 4 functions.
+
+- namespace: kontor.runcertapi
+
+- import: "api.aiml"
+
+# The caller that may ask for or revoke one: a token or a user, never a
+# certificate (a run certificate cannot mint the next one, RC-05).
+- def:
+    name: run_cert_caller
+    static_off: ["str_cmp"]
+    args: [[api, ref<kontor.api.RepositoryApi>], [xch, ref<kontor.http.Exchange>]]
+    return: kontor.auth.Principal
+    body:
+      - decl: [none, kontor.auth.Principal]
+      - if:
+          condition: { eq: [api.licensing.run_certs, null] }
+          then:
+            - call: [xch.error, 409, "run certificates need kontor to serve TLS (a tls: block) and run_certs not switched off"]
+            - return: [none]
+      - decl: [who, kontor.auth.Principal, { call: [api.licensing.caller, api.acl, xch] }]
+      - if:
+          condition: { or: [{ eq: [who.valid, 0] }, { eq: [who.kind, "anonymous"] }] }
+          then:
+            - call: [xch.set_header, "www-authenticate", "Basic realm=\"kontor\""]
+            - call: [xch.error, 401, "authentication required"]
+            - return: [none]
+      - if:
+          condition: { eq: [who.kind, "cert"] }
+          then:
+            - call: [xch.error, 403, "a run certificate cannot ask for or revoke run certificates"]
+            - return: [none]
+      - return: [who]
+
+# POST /api/v1/run-certs {csr, scope, ttl_s} → 201 {serial, not_after,
+# scope, cert, ca}.  Needs `write` on the whole scope (RC-05).
+- def:
+    name: run_cert_create
+    args: [[api, ref<kontor.api.RepositoryApi>], [xch, ref<kontor.http.Exchange>]]
+    body:
+      - decl: [who, kontor.auth.Principal, { call: [kontor.runcertapi.run_cert_caller, api, xch] }]
+      - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
+      - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse, { call: [xch.text] }] }]
+      - decl: [root, ptr<yaml_node>, { call: [yaml.root, doc] }]
+      - decl: [csr, string, { call: [yaml.scalar, { call: [yaml.get, root, "csr"] }] }]
+      - decl: [scope, string, { call: [yaml.scalar, { call: [yaml.get, root, "scope"] }] }]
+      - decl: [ttl_txt, string, { call: [yaml.scalar, { call: [yaml.get, root, "ttl_s"] }] }]
+      - call: [yaml.free, doc]
+      - if:
+          condition: { eq: [{ call: [kontor.auth.valid_prefix, scope] }, 0] }
+          then:
+            - call: [xch.error, 400, "scope must be an area and a safe path, such as generic/cosmos/<job>"]
+            - return: []
+      - if:
+          condition: { eq: [csr.len, 0] }
+          then:
+            - call: [xch.error, 400, "csr (PEM) is missing"]
+            - return: []
+      - decl: [ttl, i32, 600]
+      - if: { condition: { gt: [ttl_txt.len, 0] }, then: [{ set: [ttl, { call: [ttl_txt.to_int] }] }] }
+      - if:
+          condition: { or: [{ lt: [ttl, 1] }, { gt: [ttl, api.licensing.run_certs.max_ttl_s] }] }
+          then:
+            - call: [xch.error, 400, "ttl_s must be 1..${api.licensing.run_certs.max_ttl_s}"]
+            - return: []
+      - if:
+          condition: { eq: [{ call: [api.acl.allows_on, who.roles, "write", scope] }, 0] }
+          then:
+            - call: [xch.error, 403, "requires the 'write' right on ${scope}: a run certificate never carries more than its requester"]
+            - return: []
+      - decl: [made, kontor.runcerts.Issued, { call: [api.licensing.run_certs.issue, csr, scope, ttl] }]
+      - if:
+          condition: { eq: [made.done, 0] }
+          then:
+            - call: [xch.error, 400, "cannot issue: ${made.error}"]
+            - return: []
+      - set: [xch.user, who.name]
+      - call: [log.info, "run_certs: ${made.serial} for ${scope}, ${ttl} s, asked by ${who.name}"]
+      - call: [xch.json, 201, "{\"serial\":\"${made.serial}\",\"not_after\":${made.not_after},\"scope\":${{ call: [kontor.text.json_str, scope] }},\"cert\":${{ call: [kontor.text.json_str, made.cert] }},\"ca\":${{ call: [kontor.text.json_str, api.licensing.run_certs.ca_cert] }}}"]
+
+# DELETE /api/v1/run-certs/<serial> → 204; needs `write` on its scope (RC-07).
+- def:
+    name: run_cert_revoke
+    args: [[api, ref<kontor.api.RepositoryApi>], [xch, ref<kontor.http.Exchange>]]
+    body:
+      - decl: [who, kontor.auth.Principal, { call: [kontor.runcertapi.run_cert_caller, api, xch] }]
+      - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
+      - decl: [serial, string, { call: [xch.param, "serial"] }]
+      - decl: [scope, string, { call: [api.licensing.run_certs.scope_of, serial] }]
+      - if:
+          condition: { eq: [scope.len, 0] }
+          then:
+            - call: [xch.error, 404, "no such run certificate (or it has ended)"]
+            - return: []
+      - if:
+          condition: { eq: [{ call: [api.acl.allows_on, who.roles, "write", scope] }, 0] }
+          then:
+            - call: [xch.error, 403, "requires the 'write' right on ${scope}"]
+            - return: []
+      - call: [api.licensing.run_certs.revoke, serial]
+      - set: [xch.user, who.name]
+      - call: [log.info, "run_certs: ${serial} revoked by ${who.name}"]
+      - call: [xch.empty, 204]
+
+# GET /api/v1/run-certs/ca → the trust bundle (PEM), public.
+- def:
+    name: run_cert_ca
+    args: [[api, ref<kontor.api.RepositoryApi>], [xch, ref<kontor.http.Exchange>]]
+    body:
+      - if:
+          condition: { eq: [api.licensing.run_certs, null] }
+          then:
+            - call: [xch.error, 409, "run certificates need kontor to serve TLS (a tls: block) and run_certs not switched off"]
+            - return: []
+      - call: [xch.file, { call: [api.licensing.run_certs.trust_path] }, "application/x-pem-file"]
+

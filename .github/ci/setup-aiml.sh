@@ -74,6 +74,19 @@ if [ -n "${AIML_KONTOR_URL:-}" ]; then
     fi
 fi
 
+# A commit pin from GitHub: the CI artifact of that very commit, or nothing.
+if [ -z "$PKG" ] && [[ "${AIML_RELEASE:-}" =~ ^[0-9a-f]{40}$ ]]; then
+    run="$(gh api "repos/$REPO/actions/runs?head_sha=$AIML_RELEASE&status=success" \
+        -q '[.workflow_runs[] | select(.name == "CI")][0].id' 2>/dev/null || true)"
+    [ -n "$run" ] && [ "$run" != "null" ] \
+        || { echo "::error::aiml commit $AIML_RELEASE has no green CI run in $REPO"; exit 1; }
+    gh run download "$run" -R "$REPO" -n aiml-linux-x86_64 -D "$DL"
+    echo "aiml: commit $AIML_RELEASE, CI run https://github.com/$REPO/actions/runs/$run"
+    (cd "$DL" && sha256sum -c ./*.tar.gz.sha256)
+    tar -xzf "$DL"/aiml-*-linux-x86_64.tar.gz -C "$DL"
+    PKG="$(echo "$DL"/aiml-*-linux-x86_64/)"
+fi
+
 if [ -z "$PKG" ]; then
     tag="${AIML_RELEASE:-}"
     CI_BRANCH="${AIML_CI_BRANCH:-master}"

@@ -19,6 +19,7 @@
 - import: "text.aiml"
 - import: "exchange.aiml"
 - import: "auth.aiml"
+- import: "runcerts.aiml"
 
 - namespace: kontor.licensing
 
@@ -84,6 +85,10 @@
       # product → comma-separated patterns of what only its licenses may
       # download (kontor.yaml licensing.products, LIC-30)
       - [products, map<string:string>, null, { access: public }]
+      # Short-lived client certificates for build runs (doc/spec/run_certs.md);
+      # set by kontor.aiml only when TLS is on, null otherwise.  It lives here
+      # because this is where a request's caller is decided (`caller`).
+      - [run_certs, ptr<kontor.runcerts.RunCerts>, null, { access: public }]
     methods:
       # kontor.yaml:
       #   licensing:
@@ -146,6 +151,29 @@
                   - if: { condition: { eq: [{ at: [covered, idx] }, product] }, then: [{ return: [""] }] }
                   - set: [idx, { +: [idx, 1] }]
             - return: ["wrong_product"]
+
+      # The caller of a request (doc/spec/run_certs.md RC-06).  An
+      # Authorization header wins, as always (license key, token, login).
+      # Without one, a client certificate of the run CA decides: a good one
+      # is `cert:<serial>`; a revoked, ended or unknown one is no caller at all
+      # (valid=0, never anonymous).  Other client certificates
+      # (tls.client_ca_file) and none at all mean anonymous, as before.
+      - def:
+          name: caller
+          args: [[acl, ref<kontor.auth.AccessControl>], [xch, ref<kontor.http.Exchange>]]
+          return: kontor.auth.Principal
+          body:
+            - decl: [header, string, { call: [xch.header, "authorization"] }]
+            - if:
+                condition: { and: [{ eq: [header.len, 0] }, { neq: [<.run_certs, null] }] }
+                then:
+                  - decl: [request, http_request_handle, xch.req]
+                  - decl: [peer, map<string:string>, { call: [request.peer_cert] }]
+                  - if:
+                      condition: { eq: [{ call: [<.run_certs.is_ours, { call: [peer.get, "issuer_cn"] }] }, 1] }
+                      then:
+                        - return: [{ call: [<.run_certs.principal_of, { call: [peer.get, "serial"] }, { call: [peer.get, "uris"] }] }]
+            - return: [{ call: [<.authenticate, acl, header] }]
 
       # acl.authenticate, plus license keys (LIC-31): a known key is a
       # principal of kind "license" (name = license id) with the anonymous role

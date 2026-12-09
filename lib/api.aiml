@@ -142,7 +142,7 @@
           args: [[xch, ref<kontor.http.Exchange>], [action, string], [oci, i32], [resource, string]]
           return: kontor.auth.Principal
           body:
-            - decl: [who, kontor.auth.Principal, { call: [<.licensing.authenticate, <.acl, { call: [xch.header, "authorization"] }] }]
+            - decl: [who, kontor.auth.Principal, { call: [<.licensing.caller, <.acl, xch] }]
             - if:
                 condition: { and: [{ eq: [who.valid, 1] }, { eq: [{ call: [<.acl.allows_on, who.roles, action, resource] }, 1] }] }
                 then:
@@ -446,7 +446,7 @@
           body:
             - decl: [resource, string, "generic"]
             - if: { condition: { gt: [prefix.len, 0] }, then: [{ set: [resource, "generic/${prefix}"] }] }
-            - decl: [who, kontor.auth.Principal, { call: [<.licensing.authenticate, <.acl, { call: [xch.header, "authorization"] }] }]
+            - decl: [who, kontor.auth.Principal, { call: [<.licensing.caller, <.acl, xch] }]
             - decl: [out, string, ""]
             - if: { condition: { eq: [who.valid, 1] }, then: [{ set: [out, { call: [<.acl.generic_visible, who.roles, resource] }] }] }
             - if:
@@ -734,7 +734,7 @@
           name: whoami
           args: [[xch, ref<kontor.http.Exchange>]]
           body:
-            - decl: [who, kontor.auth.Principal, { call: [<.acl.authenticate, { call: [xch.header, "authorization"] }] }]
+            - decl: [who, kontor.auth.Principal, { call: [<.licensing.caller, <.acl, xch] }]
             - if:
                 condition: { eq: [who.valid, 0] }
                 then:

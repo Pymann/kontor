@@ -15,6 +15,7 @@
 # keep working and have /api/v1/ aliases.  See README.md for the full API.
 
 - import: "lib/api.aiml"
+- import: "lib/runcert_api.aiml"
 - import: "lib/license/pymann.aiml"
 
 - decl: [g_api, ptr<kontor.api.RepositoryApi>]
@@ -232,6 +233,35 @@
       - call: [g_lock.acquire]
       - decl: [xch, ptr<kontor.http.Exchange>, { call: [wrap, req, resp] }]
       - call: [g_api.whoami, xch]
+      - call: [g_lock.release]
+
+# ── run certificates (doc/spec/run_certs.md) ──────────────────────────────
+
+- def:
+    name: on_run_cert_create
+    args: [[req, http_request_handle], [resp, http_response_handle]]
+    body:
+      - call: [g_lock.acquire]
+      - decl: [xch, ptr<kontor.http.Exchange>, { call: [wrap, req, resp] }]
+      - call: [kontor.runcertapi.run_cert_create, g_api, xch]
+      - call: [g_lock.release]
+
+- def:
+    name: on_run_cert_ca
+    args: [[req, http_request_handle], [resp, http_response_handle]]
+    body:
+      - call: [g_lock.acquire]
+      - decl: [xch, ptr<kontor.http.Exchange>, { call: [wrap, req, resp] }]
+      - call: [kontor.runcertapi.run_cert_ca, g_api, xch]
+      - call: [g_lock.release]
+
+- def:
+    name: on_run_cert_revoke
+    args: [[req, http_request_handle], [resp, http_response_handle]]
+    body:
+      - call: [g_lock.acquire]
+      - decl: [xch, ptr<kontor.http.Exchange>, { call: [wrap, req, resp] }]
+      - call: [kontor.runcertapi.run_cert_revoke, g_api, xch]
       - call: [g_lock.release]
 
 - def:
@@ -818,6 +848,9 @@
       - decl: [max_conn, i32, 64]
       - decl: [rate_max, i32, 0]
       - decl: [rate_window, i32, 60]
+      # run_certs: (doc/spec/run_certs.md) — on whenever TLS is on.
+      - decl: [rc_enabled, i32, 1]
+      - decl: [rc_max_ttl, i32, 3600]
       - if:
           condition: { call: [io.exists, "${data_dir}/kontor.yaml"] }
           then:
@@ -840,6 +873,11 @@
             - if: { condition: { gt: [rmax_txt.len, 0] }, then: [{ set: [rate_max, { call: [rmax_txt.to_int] }] }] }
             - decl: [rwin_txt, string, { call: [yaml.scalar, { call: [yaml.get, rate_node, "window_secs"] }] }]
             - if: { condition: { gt: [rwin_txt.len, 0] }, then: [{ set: [rate_window, { call: [rwin_txt.to_int] }] }] }
+            - decl: [rc_node, ref<yaml_node>, { call: [yaml.get, root, "run_certs"] }]
+            - decl: [rc_on_txt, string, { call: [yaml.scalar, { call: [yaml.get, rc_node, "enabled"] }] }]
+            - if: { condition: { eq: [rc_on_txt, "false"] }, then: [{ set: [rc_enabled, 0] }] }
+            - decl: [rc_ttl_txt, string, { call: [yaml.scalar, { call: [yaml.get, rc_node, "max_ttl_s"] }] }]
+            - if: { condition: { gt: [rc_ttl_txt.len, 0] }, then: [{ set: [rc_max_ttl, { call: [rc_ttl_txt.to_int] }] }] }
             - call: [yaml.free, cfg]
 
       # Relative cert paths belong to the data dir — that is where they are deployed.
@@ -877,6 +915,13 @@
           condition: { '&&': [{ gt: [client_ca.len, 0] }, { not: [{ call: [io.exists, client_ca] }] }] }
           then:
             - call: [log.error, "tls.client_ca_file not readable: ${client_ca}"]
+            - return: [2]
+
+      # RC-08: a ttl cap outside 60 s .. 1 day is a mistake, not a choice.
+      - if:
+          condition: { '||': [{ lt: [rc_max_ttl, 60] }, { gt: [rc_max_ttl, 86400] }] }
+          then:
+            - call: [log.error, "run_certs.max_ttl_s must be 60..86400 (got ${rc_max_ttl})"]
             - return: [2]
 
       # A 0 MiB cap would refuse every upload with a 413 and nothing saying why.
@@ -956,6 +1001,27 @@
                 then:
                   - call: [log.error, "tls.client_ca_file unusable as a CA bundle: ${client_ca}"]
                   - return: [2]
+      # Run certificates (doc/spec/run_certs.md): kontor's own issuing CA, and
+      # the listener asks every client for a certificate of it without
+      # demanding one (RC-09).  Fail closed like the rest of tls:.
+      - if:
+          condition: { '&&': [{ eq: [use_tls, 1] }, { eq: [rc_enabled, 1] }] }
+          then:
+            - decl: [rcs, ptr<kontor.runcerts.RunCerts>, { new: kontor.runcerts.RunCerts }]
+            - decl: [rc_problem, string, { call: [rcs.setup, data_dir, rc_max_ttl] }]
+            - if:
+                condition: { gt: [rc_problem.len, 0] }
+                then:
+                  - call: [log.error, rc_problem]
+                  - return: [2]
+            - decl: [rc_req, i32, { call: [srv.request_client_cert, { call: [rcs.trust_path] }] }]
+            - if:
+                condition: { neq: [rc_req, 0] }
+                then:
+                  - call: [log.error, "run_certs: the listener does not take the run CA bundle ${{ call: [rcs.trust_path] }}"]
+                  - return: [2]
+            - set: [g_api.licensing.run_certs, rcs]
+            - call: [log.info, "run_certs: on, CA bundle ${{ call: [rcs.trust_path] }}, max ttl ${rc_max_ttl} s"]
       - if: { condition: { lt: [spool_max_mb, 1] }, then: [{ set: [spool_max_mb, max_body_mb] }] }
       - call: [srv.set_max_body, { '*': [max_body_mb, 1048576] }]
       # Every body is spooled to a file (registry blobs can be large), capped so
@@ -993,6 +1059,9 @@
       - call: [srv.route, "HEAD", "/api/v1/generic/*", on_generic_get]
       - call: [srv.route, "DELETE", "/api/v1/generic/*", on_generic_delete]
       - call: [srv.route, "GET", "/api/v1/whoami", on_whoami]
+      - call: [srv.route, "POST", "/api/v1/run-certs", on_run_cert_create]
+      - call: [srv.route, "GET", "/api/v1/run-certs/ca", on_run_cert_ca]
+      - call: [srv.route, "DELETE", "/api/v1/run-certs/:serial", on_run_cert_revoke]
       - call: [srv.route, "GET", "/api/transfers", on_transfers]
       - call: [srv.route, "GET", "/api/v1/transfers", on_transfers]
       - call: [srv.route, "GET", "/api/v1/sso/saml/login", on_sso_login]
