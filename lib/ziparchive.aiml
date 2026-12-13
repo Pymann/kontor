@@ -19,6 +19,12 @@
       - [eocd_off, i64, 0]       # end record, absolute
       - [comment_len, i64, 0]
       - [has_name, i32, 0]       # the asked-for name (or name/) is an entry
+      - [file_hits, i32, 0]      # records named exactly `name`
+      - [dir_hits, i32, 0]       # records named `name/`
+      - [hit_rec, i64, 0]        # the last exact record: offset in the
+      - [hit_len, i64, 0]        #   central directory and length
+      - [hit_local, i64, 0]      # its local header offset and compressed size
+      - [hit_csize, i64, 0]
 
 # What `append` is to do.
 - model:
@@ -30,6 +36,7 @@
       - [method, string, ""]     # deflate | store
       - [now_ms, i64, 0]
       - [dst, string, ""]        # the new archive (must not exist)
+      - [replace, i32, 0]        # 1: leave out the record found as hit_rec (ZA-06a)
 
 # What `append` wrote.
 - model:
@@ -41,6 +48,8 @@
       - [compressed_size, i64, 0]
       - [method, string, ""]     # deflate | store
       - [entries, i64, 0]
+      - [replaced, i32, 0]
+      - [dead_bytes, i64, 0]
 
 # ── little-endian fields ─────────────────────────────────────────────────────
 - def:
@@ -230,11 +239,44 @@
                 condition: { or: [{ eq: [entry, name] }, { eq: [entry, dir_name] }] }
                 then:
                   - set: [info.has_name, 1]
+            - if:
+                condition: { eq: [entry, name] }
+                then:
+                  - set: [info.file_hits, { +: [info.file_hits, 1] }]
+                  - set: [info.hit_rec, cur]
+                  - set: [info.hit_len, { -: [next, cur] }]
+                  - set: [info.hit_csize, { call: [kontor.zip.u32, cdir, { +: [cur, 20] }] }]
+                  - set: [info.hit_local, { call: [kontor.zip.u32, cdir, { +: [cur, 42] }] }]
+            - if: { condition: { eq: [entry, dir_name] }, then: [{ set: [info.dir_hits, { +: [info.dir_hits, 1] }] }] }
             - set: [seen, { +: [seen, 1] }]
             - set: [cur, next]
       - if: { condition: { neq: [seen, info.count] }, then: [{ return: [info] }] }
       - set: [info.status, ""]
       - return: [info]
+
+# Bytes the record found as hit_rec leaves behind when it is dropped
+# (ZA-06b): its local header, data and data descriptor.  Reads the 30-byte
+# local header and, with a descriptor, the 4 bytes that may be its signature.
+- def:
+    name: dead_size
+    args: [[path, string], [info, kontor.zip.Info]]
+    return: i64
+    body:
+      - decl: [head, buffer<u8>, { call: [bytes.file_slice, path, info.hit_local, 30] }]
+      - if:
+          condition: { or: [{ neq: [head.len, 30] }, { eq: [{ call: [kontor.zip.sig_at, head, 0, 3, 4] }, 0] }] }
+          then:
+            - return: [0]
+      - decl: [flags, i64, { call: [kontor.zip.u16, head, 6] }]
+      - decl: [used, i64, { +: [{ +: [{ +: [30, { call: [kontor.zip.u16, head, 26] }] }, { call: [kontor.zip.u16, head, 28] }] }, info.hit_csize] }]
+      # general-purpose bit 3: a data descriptor follows, 12 bytes or 16 with signature
+      - if:
+          condition: { eq: [{ "%": [{ /: [flags, 8] }, 2] }, 1] }
+          then:
+            - decl: [after, buffer<u8>, { call: [bytes.file_slice, path, { +: [info.hit_local, used] }, 4] }]
+            - set: [used, { +: [used, 12] }]
+            - if: { condition: { eq: [{ call: [kontor.zip.sig_at, after, 0, 7, 8] }, 1] }, then: [{ set: [used, { +: [used, 4] }] }] }
+      - return: [used]
 
 # ── writing (ZA-06, ZA-07) ───────────────────────────────────────────────────
 # Writes to `dst` (must not exist) the archive `src` (checked by `inspect`)
@@ -271,8 +313,16 @@
       - decl: [dos_date, i64, { /: [stamp, 65536] }]
       - decl: [local_len, i64, { +: [30, nlen] }]
       - decl: [new_cd_off, i64, { +: [{ +: [info.cd_off, local_len] }, payload.len] }]
-      - decl: [new_cd_size, i64, { +: [{ +: [info.cd_size, 46] }, nlen] }]
+      - decl: [drop_len, i64, 0]
+      - if: { condition: { eq: [job.replace, 1] }, then: [{ set: [drop_len, info.hit_len] }] }
+      - decl: [new_cd_size, i64, { +: [{ +: [{ -: [info.cd_size, drop_len] }, 46] }, nlen] }]
       - set: [out.entries, { +: [info.count, 1] }]
+      - if:
+          condition: { eq: [job.replace, 1] }
+          then:
+            - set: [out.entries, info.count]
+            - set: [out.replaced, 1]
+            - set: [out.dead_bytes, { call: [kontor.zip.dead_size, job.src, info] }]
       - if:
           condition: { or: [{ gt: [out.entries, 65535] }, { ge: [{ +: [new_cd_off, new_cd_size] }, 4294967295] }] }
           then:
@@ -305,12 +355,23 @@
           condition: { gt: [payload.len, 0] }
           then:
             - if: { condition: { neq: [{ call: [bytes.append_file, job.dst, payload] }, payload.len] }, then: [{ return: [out] }] }
-      # 3. the old central directory
+      # 3. the old central directory, without the replaced record (ZA-06a)
+      - decl: [head_len, i64, info.cd_size]
+      - if: { condition: { eq: [job.replace, 1] }, then: [{ set: [head_len, info.hit_rec] }] }
       - if:
-          condition: { gt: [info.cd_size, 0] }
+          condition: { gt: [head_len, 0] }
           then:
             - if:
-                condition: { neq: [{ call: [bytes.copy_range, job.src, info.cd_off, info.cd_size, job.dst] }, info.cd_size] }
+                condition: { neq: [{ call: [bytes.copy_range, job.src, info.cd_off, head_len, job.dst] }, head_len] }
+                then:
+                  - return: [out]
+      - decl: [tail_from, i64, { +: [head_len, drop_len] }]
+      - decl: [tail_len, i64, { -: [info.cd_size, tail_from] }]
+      - if:
+          condition: { and: [{ eq: [job.replace, 1] }, { gt: [tail_len, 0] }] }
+          then:
+            - if:
+                condition: { neq: [{ call: [bytes.copy_range, job.src, { +: [info.cd_off, tail_from] }, tail_len, job.dst] }, tail_len] }
                 then:
                   - return: [out]
       # 4. the new record: made by Unix (3) / 3.0, no comment, disk 0, mode 0100644

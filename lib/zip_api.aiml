@@ -104,6 +104,16 @@
           then:
             - call: [xch.fail, 400, "bad_method", "X-Zip-Method must be deflate or store"]
             - return: []
+      # ZA-03: X-Zip-Overwrite
+      - decl: [ow_raw, string, { call: [xch.header, "x-zip-overwrite"] }]
+      - decl: [overwrite, string, { call: [ow_raw.lower] }]
+      - set: [overwrite, { call: [overwrite.trim] }]
+      - if: { condition: { eq: [overwrite.len, 0] }, then: [{ set: [overwrite, "false"] }] }
+      - if:
+          condition: { and: [{ neq: [overwrite, "false"] }, { neq: [overwrite, "true"] }] }
+          then:
+            - call: [xch.fail, 400, "bad_overwrite", "X-Zip-Overwrite must be true or false"]
+            - return: []
       # The archive as it is now, and ZA-03 If-Match
       - decl: [dir, string, "${api.data_dir}/generic/${rel}"]
       - decl: [digest, string, { call: [kontor.store.read_text, "${dir}/blob.sha256"] }]
@@ -137,8 +147,14 @@
           then:
             - call: [xch.fail, 422, "not_zip", "${rel} is no ZIP archive"]
             - return: []
+      # ZA-06a: replace only a file entry that is there exactly once
+      - decl: [replace, i32, 0]
       - if:
-          condition: { eq: [info.has_name, 1] }
+          condition: { and: [{ eq: [overwrite, "true"] }, { eq: [info.file_hits, 1] }, { eq: [info.dir_hits, 0] }] }
+          then:
+            - set: [replace, 1]
+      - if:
+          condition: { and: [{ eq: [info.has_name, 1] }, { eq: [replace, 0] }] }
           then:
             - call: [xch.fail, 409, "entry_exists", "${rel} already has an entry ${entry}"]
             - return: []
@@ -167,6 +183,7 @@
       - set: [job.method, method]
       - set: [job.now_ms, { call: [time.now] }]
       - set: [job.dst, { call: [kontor.store.temp_path, api.data_dir, "zip"] }]
+      - set: [job.replace, replace]
       - decl: [added, kontor.zip.Added, { call: [kontor.zip.append, job, info] }]
       - call: [io.remove, part]
       - if:
@@ -194,5 +211,7 @@
       - decl: [entry_json, string, { call: [kontor.text.json_str, entry] }]
       - decl: [crc_hex, string, { call: [bytes.to_hex, { call: [bytes.from_be32, added.crc32] }] }]
       - call: [api.hooks.emit, "artifact.published", "{\"path\":${rel_json},\"sha256\":\"${stored}\",\"size\":${size},\"entry\":${entry_json}}"]
+      - decl: [replaced_json, string, "false"]
+      - if: { condition: { eq: [added.replaced, 1] }, then: [{ set: [replaced_json, "true"] }] }
       - decl: [entry_obj, string, "{\"name\":${entry_json},\"size\":${added.size},\"compressed_size\":${added.compressed_size},\"method\":\"${added.method}\",\"crc32\":\"${crc_hex}\"}"]
-      - call: [xch.json, 201, "{\"path\":${rel_json},\"sha256\":\"${stored}\",\"size\":${size},\"previous_sha256\":\"${digest}\",\"entry\":${entry_obj},\"entries\":${added.entries}}"]
+      - call: [xch.json, 201, "{\"path\":${rel_json},\"sha256\":\"${stored}\",\"size\":${size},\"previous_sha256\":\"${digest}\",\"entry\":${entry_obj},\"entries\":${added.entries},\"replaced\":${replaced_json},\"dead_bytes\":${added.dead_bytes}}"]
