@@ -34,7 +34,7 @@ or repacking the entries already in it.
     (ZA-03).  A `?method=` (an earlier form) → `400` `{"code":"bad_method"}`,
     so an old client notices instead of getting the default.
 - **ZA-03** Headers, all optional:
-  - `X-Entry-Method` — `deflate` (default) or `store`, any case.  `deflate`
+  - `X-Zip-Method` — `deflate` (default) or `store`, any case.  `deflate`
     stores the entry uncompressed when deflating does not make it smaller.
     Anything else → `400` `{"code":"bad_method"}`.
   - `X-Entry-Overwrite` — `false` (default) or `true`, any case.  `false`:
@@ -160,8 +160,8 @@ or repacking the entries already in it.
     last, each with its old content, the new one with the body; `sha256`
     and `size` in the answer match the download; the old prefix up to the
     old central directory is unchanged byte for byte;
-  - `X-Entry-Method: store` and an incompressible body give a stored entry;
-    `X-Entry-Method: deflate` (and no header) a deflated one; a second append to the result works
+  - `X-Zip-Method: store` and an incompressible body give a stored entry;
+    `X-Zip-Method: deflate` (and no header) a deflated one; a second append to the result works
     (entry count 2 → 3 → 4); a name with UTF-8 characters keeps them;
   - an archive with a stub in front (a self-extracting layout) stays valid;
   - the entry path in the URL: nested (`docs/a/b.txt`), percent-encoded
@@ -172,7 +172,7 @@ or repacking the entries already in it.
     the new entry; `X-Entry-Overwrite: false` and no header: `409`; a bad
     value: `400` `bad_overwrite`; on a directory: `409`; on a new name:
     `201` with `replaced` false;
-  - errors of ZA-05: missing and bad entry paths, bad `X-Entry-Method`, missing archive,
+  - errors of ZA-05: missing and bad entry paths, bad `X-Zip-Method`, missing archive,
     existing entry, `If-Match` mismatch (and a match succeeds), checksum
     mismatch, a file that is no ZIP, a ZIP64 end record; after each the
     archive's sha256 is unchanged;
