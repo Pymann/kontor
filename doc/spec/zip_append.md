@@ -37,6 +37,10 @@ or repacking the entries already in it.
   - `X-Zip-Method` — `deflate` (default) or `store`, any case.  `deflate`
     stores the entry uncompressed when deflating does not make it smaller.
     Anything else → `400` `{"code":"bad_method"}`.
+  - `X-Zip-Overwrite` — `false` (default) or `true`, any case.  `false`:
+    an existing entry `<name>` is `409` `{"code":"entry_exists"}`.  `true`:
+    it is replaced (ZA-06a).  Anything else → `400`
+    `{"code":"bad_overwrite"}`.
   - `X-Checksum-Sha256` — sha256 of the body (the new entry's content),
     checked as on a `PUT`: mismatch → `400`.
   - `If-Match` — the sha256 the archive must have now (quotes allowed).
@@ -50,17 +54,20 @@ or repacking the entries already in it.
    "size": 1234567, "previous_sha256": "<old archive sha256>",
    "entry": {"name": "docs/README.txt", "size": 812,
              "compressed_size": 401, "method": "deflate", "crc32": "1c291ca3"},
-   "entries": 17}
+   "entries": 17, "replaced": false, "dead_bytes": 0}
   ```
 
   `size` is the new archive's size, `entries` the number of entries in it.
+  `replaced` is `true` when an existing entry was replaced (ZA-06a);
+  `dead_bytes` is how many bytes of replaced entries the archive now
+  carries in all, its own replacement included (ZA-06b).
 - **ZA-05** Errors, nothing changes in any of them:
 
   | Status | `code` | When |
   |---|---|---|
-  | `400` | `bad_entry`, `bad_method` | ZA-02, ZA-03 |
+  | `400` | `bad_entry`, `bad_method`, `bad_overwrite` | ZA-02, ZA-03 |
   | `404` | `not_found` | no stored `.zip` file in the URL (ZA-01a) |
-  | `409` | `entry_exists` | the archive already has an entry `<name>` (also `<name>/` as a directory) |
+  | `409` | `entry_exists` | the archive already has an entry `<name>` and `X-Zip-Overwrite` is not `true`; or it has a directory `<name>/`, or `<name>` more than once (never replaced, ZA-06a) |
   | `412` | `changed` | ZA-03 `If-Match` |
   | `413` | `entry_too_large` | the body is larger than 1 GiB (ZA-12) |
   | `422` | `not_zip` | the file is no ZIP archive kontor can read (ZA-10) |
@@ -83,6 +90,25 @@ or repacking the entries already in it.
   Every existing entry keeps its bytes, compression, CRC, timestamps and
   attributes; a tool that lists the archive sees the old entries in the old
   order, then the new one.
+- **ZA-06a** Replacing (`X-Zip-Overwrite: true`): the old entry's record
+  is left out of the central directory written in step 3 — the records
+  before and after it are copied as they are — and the new entry is added
+  as in steps 2, 4 and 5.  The entry count stays the same; in listings the
+  replaced entry moves to the end.  Only a file entry that occurs exactly
+  once is replaced; a directory `<name>/` or a name the archive holds more
+  than once stays a `409`, because which one a reader takes is not
+  defined.
+- **ZA-06b** The old entry's bytes (local header and compressed data) stay
+  where they are, as dead weight: no central directory record points to
+  them any more, so no ZIP reader lists or extracts them, but the archive
+  is that much larger.  Replacing costs no more than adding — nothing is
+  moved, unpacked or repacked, and the old data is never read — which is
+  the point of this endpoint (ZA-13).  To shed dead weight a client packs
+  the archive anew and `PUT`s it; kontor does not compact archives.
+  `dead_bytes` (ZA-04) tells when that is worth it: kontor computes it as
+  the archive's size minus everything a central directory record still
+  points to (local headers and data), minus the central directory, the end
+  record and anything before the first entry.
 - **ZA-07** The new entry: version needed 20, general-purpose flag bit 11
   (UTF-8 name) set, no data descriptor, no extra field, no comment;
   modification time is kontor's clock in UTC as an MS-DOS time; version
@@ -140,6 +166,12 @@ or repacking the entries already in it.
   - an archive with a stub in front (a self-extracting layout) stays valid;
   - the entry path in the URL: nested (`docs/a/b.txt`), percent-encoded
     UTF-8, `.ZIP` in capitals, a directory named `x.zip/` passed over;
+  - `X-Zip-Overwrite: true` on an existing entry: `201`, `replaced` true,
+    the entry count unchanged, the new content read back, the other
+    entries unchanged, `dead_bytes` > 0 and the archive bigger by about
+    the new entry; `X-Zip-Overwrite: false` and no header: `409`; a bad
+    value: `400` `bad_overwrite`; on a directory: `409`; on a new name:
+    `201` with `replaced` false;
   - errors of ZA-05: missing and bad entry paths, bad `X-Zip-Method`, missing archive,
     existing entry, `If-Match` mismatch (and a match succeeds), checksum
     mismatch, a file that is no ZIP, a ZIP64 end record; after each the
