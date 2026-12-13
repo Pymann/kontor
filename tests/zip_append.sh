@@ -38,7 +38,8 @@ for i in z.infolist():
     print(i.filename, hashlib.sha256(z.read(i)).hexdigest()[:12], i.compress_type)
 PY
 }
-add() { local path="$1" query="$2"; shift 2; status -X POST "$@" "$BASE/generic/$path?$query"; }
+# POST to <archive>.zip/<entry path>[?method=…] (ZA-01); --path-as-is keeps ../ and ./ for the error cases.
+add() { local url="$1"; shift; status --path-as-is -X POST "$@" "$BASE/generic/$url"; }
 
 python3 - "$WORK" <<'PY'
 import os, sys, zipfile
@@ -77,7 +78,7 @@ BASE_SHA="$(sha "$WORK/base.zip")"
 CD_OFF="$(python3 -c "import sys,struct; d=open(sys.argv[1],'rb').read(); e=d.rfind(b'PK\x05\x06'); print(struct.unpack('<I', d[e+16:e+20])[0])" "$WORK/base.zip")"
 
 echo "append (ZA-01, ZA-04, ZA-06)"
-check "POST entry" "$(add rel/app.zip "entry=docs/notes.txt" --data-binary @"$WORK/notes.txt")" "201"
+check "POST entry" "$(add "rel/app.zip/docs/notes.txt" --data-binary @"$WORK/notes.txt")" "201"
 cp "$WORK/body" "$WORK/answer1"
 fetch rel/app.zip app1.zip
 check "answer sha256 = download" "$(json "$WORK/answer1" "j['sha256']")" "$(sha "$WORK/app1.zip")"
@@ -99,21 +100,30 @@ check "unzip -t agrees" "$( (command -v unzip > /dev/null && unzip -tq "$WORK/ap
 check "publisher stamped" "$(json "$DATA/generic/rel/app.zip/meta.json" "j['publisher']")" "admin"
 
 echo "methods, chaining, names (ZA-02, ZA-07)"
-check "method=store" "$(add rel/app.zip "entry=raw/notes.txt&method=store" --data-binary @"$WORK/notes.txt")" "201"
+check "method=store" "$(add "rel/app.zip/raw/notes.txt?method=store" --data-binary @"$WORK/notes.txt")" "201"
 check "stored entry" "$(json "$WORK/body" "(j['entry']['method'], j['entry']['compressed_size'] == j['entry']['size'], j['entries'])")" "('store', True, 5)"
-check "incompressible -> stored" "$(add rel/app.zip "entry=random.bin" --data-binary @"$WORK/random.bin")" "201"
+check "incompressible -> stored" "$(add "rel/app.zip/random.bin" --data-binary @"$WORK/random.bin")" "201"
 check "stored fallback" "$(json "$WORK/body" "(j['entry']['method'], j['entries'])")" "('store', 6)"
-check "UTF-8 name" "$(add rel/app.zip "entry=$(python3 -c 'import urllib.parse; print(urllib.parse.quote("doku/Übersicht.txt"))')" --data-binary 'grüße')" "201"
+check "UTF-8 name" "$(add "rel/app.zip/$(python3 -c 'import urllib.parse; print(urllib.parse.quote("doku/Übersicht.txt"))')" --data-binary 'grüße')" "201"
 fetch rel/app.zip app2.zip
 check "chained archive valid" "$(inspect "$WORK/app2.zip" | sed -n 1p)" "None"
 check "names after chaining" "$(python3 -c "import sys,zipfile; print([i.filename for i in zipfile.ZipFile(sys.argv[1]).infolist()])" "$WORK/app2.zip")" "['bin/', 'bin/tool', 'README', 'docs/notes.txt', 'raw/notes.txt', 'random.bin', 'doku/Übersicht.txt']"
 check "content of the UTF-8 entry" "$(python3 -c "import sys,zipfile; print(zipfile.ZipFile(sys.argv[1]).read('doku/Übersicht.txt').decode())" "$WORK/app2.zip")" "grüße"
 check "unix mode 0644" "$(python3 -c "import sys,zipfile; i=zipfile.ZipFile(sys.argv[1]).getinfo('random.bin'); print(oct(i.external_attr >> 16), i.create_system)" "$WORK/app2.zip")" "0o100644 3"
-check "empty body is an empty entry" "$(add rel/app.zip "entry=empty.txt" --data-binary '')" "201"
+check "empty body is an empty entry" "$(add "rel/app.zip/empty.txt" --data-binary '')" "201"
 check "empty entry" "$(json "$WORK/body" "(j['entry']['size'], j['entries'])")" "(0, 8)"
 
+echo "the entry path in the URL (ZA-01a)"
+check "nested entry" "$(add "rel/app.zip/deep/a/b.txt" --data-binary 'deep')" "201"
+check "  name" "$(json "$WORK/body" "j['entry']['name']")" "deep/a/b.txt"
+check "PUT UP.ZIP" "$(status -X PUT --data-binary @"$WORK/base.zip" "$BASE/generic/rel/UP.ZIP")" "201"
+check ".ZIP in capitals" "$(add "rel/UP.ZIP/x.txt" --data-binary 'x')" "201"
+check "PUT a zip inside a directory named old.zip" "$(status -X PUT --data-binary @"$WORK/base.zip" "$BASE/generic/rel/old.zip/inner.zip")" "201"
+check "directory old.zip passed over" "$(add "rel/old.zip/inner.zip/y.txt" --data-binary 'y')" "201"
+check "  path is the inner archive" "$(json "$WORK/body" "(j['path'], j['entry']['name'])")" "('rel/old.zip/inner.zip', 'y.txt')"
+
 echo "self-extracting stub (ZA-10)"
-check "POST into sfx" "$(add rel/sfx.zip "entry=b.txt" --data-binary 'bbb')" "201"
+check "POST into sfx" "$(add "rel/sfx.zip/b.txt" --data-binary 'bbb')" "201"
 fetch rel/sfx.zip sfx1.zip
 check "sfx valid" "$(inspect "$WORK/sfx1.zip" | tr '\n' '|')" "None|a.txt $(python3 -c "import hashlib; print(hashlib.sha256(b'a'*1000).hexdigest()[:12])") 8|b.txt $(python3 -c "import hashlib; print(hashlib.sha256(b'bbb').hexdigest()[:12])") 0|"
 check "stub kept" "$(head -c 10 "$WORK/sfx1.zip")" "#!/bin/sh"
@@ -121,37 +131,38 @@ check "stub kept" "$(head -c 10 "$WORK/sfx1.zip")" "#!/bin/sh"
 echo "errors leave the archive alone (ZA-05)"
 fetch rel/app.zip before.zip
 BEFORE="$(sha "$WORK/before.zip")"
-check "no entry -> 400" "$(add rel/app.zip "" --data-binary x)" "400"
+check "no entry path -> 400" "$(add rel/app.zip --data-binary x)" "400"
 check "  code" "$(code)" "bad_entry"
 for bad in "../x" "/abs" "a//b" "a/./b" "a%5Cb" "dir/"; do
-  check "entry '$bad' -> 400" "$(add rel/app.zip "entry=$bad" --data-binary x)" "400"
+  check "entry '$bad' -> 400" "$(add "rel/app.zip/$bad" --data-binary x)" "400"
 done
-check "bad method -> 400" "$(add rel/app.zip "entry=m.txt&method=bzip2" --data-binary x)" "400"
+check "bad method -> 400" "$(add "rel/app.zip/m.txt?method=bzip2" --data-binary x)" "400"
 check "  code" "$(code)" "bad_method"
-check "missing archive -> 404" "$(add rel/none.zip "entry=x" --data-binary x)" "404"
-check "existing entry -> 409" "$(add rel/app.zip "entry=README" --data-binary x)" "409"
+check "missing archive -> 404" "$(add "rel/none.zip/x" --data-binary x)" "404"
+check "  code" "$(code)" "not_found"
+check "existing entry -> 409" "$(add "rel/app.zip/README" --data-binary x)" "409"
 check "  code" "$(code)" "entry_exists"
-check "existing directory -> 409" "$(add rel/app.zip "entry=bin" --data-binary x)" "409"
-check "If-Match mismatch -> 412" "$(add rel/app.zip "entry=new.txt" -H "If-Match: \"$BASE_SHA\"" --data-binary x)" "412"
+check "existing directory -> 409" "$(add "rel/app.zip/bin" --data-binary x)" "409"
+check "If-Match mismatch -> 412" "$(add "rel/app.zip/new.txt" -H "If-Match: \"$BASE_SHA\"" --data-binary x)" "412"
 check "  code" "$(code)" "changed"
-check "checksum mismatch -> 400" "$(add rel/app.zip "entry=new.txt" -H "X-Checksum-Sha256: $BASE_SHA" --data-binary x)" "400"
-check "no zip -> 422" "$(add rel/notzip.zip "entry=x" --data-binary x)" "422"
+check "checksum mismatch -> 400" "$(add "rel/app.zip/new.txt" -H "X-Checksum-Sha256: $BASE_SHA" --data-binary x)" "400"
+check "no zip -> 422" "$(add "rel/notzip.zip/x" --data-binary x)" "422"
 check "  code" "$(code)" "not_zip"
-check "zip64 -> 422" "$(add rel/z64.zip "entry=x" --data-binary x)" "422"
+check "zip64 -> 422" "$(add "rel/z64.zip/x" --data-binary x)" "422"
 check "  code" "$(code)" "zip64"
 fetch rel/app.zip after.zip
 check "archive unchanged after errors" "$(sha "$WORK/after.zip")" "$BEFORE"
-check "If-Match match -> 201" "$(add rel/app.zip "entry=new.txt" -H "If-Match: \"$BEFORE\"" --data-binary x)" "201"
-check "checksum match -> 201" "$(add rel/app.zip "entry=new2.txt" -H "X-Checksum-Sha256: $(printf y | sha256sum | cut -d' ' -f1)" --data-binary y)" "201"
-check "alias /api/v1/generic" "$(status -X POST --data-binary z "$BASE/api/v1/generic/rel/app.zip?entry=new3.txt")" "201"
-check "  entries" "$(json "$WORK/body" "j['entries']")" "11"
+check "If-Match match -> 201" "$(add "rel/app.zip/new.txt" -H "If-Match: \"$BEFORE\"" --data-binary x)" "201"
+check "checksum match -> 201" "$(add "rel/app.zip/new2.txt" -H "X-Checksum-Sha256: $(printf y | sha256sum | cut -d' ' -f1)" --data-binary y)" "201"
+check "alias /api/v1/generic" "$(status -X POST --data-binary z "$BASE/api/v1/generic/rel/app.zip/new3.txt")" "201"
+check "  entries" "$(json "$WORK/body" "j['entries']")" "12"
 
 echo "rights (ZA-01)"
-check "anonymous -> 401" "$(anon -X POST --data-binary x "$BASE/generic/rel/app.zip?entry=anon.txt")" "401"
+check "anonymous -> 401" "$(anon -X POST --data-binary x "$BASE/generic/rel/app.zip/anon.txt")" "401"
 check "create reader" "$(status -X POST -d '{"name":"rd","password":"rd-pass-1","roles":["reader"]}' "$BASE/api/v1/users")" "201"
 check "create scoped writer" "$(status -X POST -d '{"name":"wr","password":"wr-pass-1","roles":["writer@generic/rel"]}' "$BASE/api/v1/users")" "201"
-check "reader -> 403" "$(as rd:rd-pass-1 -X POST --data-binary x "$BASE/generic/rel/app.zip?entry=rd.txt")" "403"
-check "scoped writer -> 201" "$(as wr:wr-pass-1 -X POST --data-binary x "$BASE/generic/rel/app.zip?entry=wr.txt")" "201"
+check "reader -> 403" "$(as rd:rd-pass-1 -X POST --data-binary x "$BASE/generic/rel/app.zip/rd.txt")" "403"
+check "scoped writer -> 201" "$(as wr:wr-pass-1 -X POST --data-binary x "$BASE/generic/rel/app.zip/wr.txt")" "201"
 check "publisher is the writer" "$(json "$DATA/generic/rel/app.zip/meta.json" "j['publisher']")" "wr"
 fetch rel/app.zip final.zip
 check "final archive valid" "$(inspect "$WORK/final.zip" | sed -n 1p)" "None"
