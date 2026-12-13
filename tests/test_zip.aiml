@@ -1,0 +1,73 @@
+# Expected exit code: 0
+# kontor.zip (doc/spec/zip_append.md ZA-21): encoders, MS-DOS time, finding
+# the end record, and telling a ZIP64 archive from a plain one.
+- import: "../lib/ziparchive.aiml"
+
+- def:
+    name: check
+    args: [[label, string], [got, string], [want, string]]
+    return: i32
+    body:
+      - if:
+          condition: { eq: [got, want] }
+          then:
+            - return: [0]
+      - print: ["[FAIL] ${label}: got ${got} want ${want}"]
+      - return: [1]
+
+# An end record: entries, central directory size and offset, then comment.
+- def:
+    name: eocd
+    args: [[entries, i64], [cd_size, i64], [cd_off, i64], [comment, buffer<u8>]]
+    return: buffer<u8>
+    body:
+      - decl: [rec, buffer<u8>, { call: [bytes.from_hex, "504b050600000000"] }]
+      - set: [rec, { call: [bytes.concat, rec, { call: [kontor.zip.le16, entries] }] }]
+      - set: [rec, { call: [bytes.concat, rec, { call: [kontor.zip.le16, entries] }] }]
+      - set: [rec, { call: [bytes.concat, rec, { call: [kontor.zip.le32, cd_size] }] }]
+      - set: [rec, { call: [bytes.concat, rec, { call: [kontor.zip.le32, cd_off] }] }]
+      - set: [rec, { call: [bytes.concat, rec, { call: [kontor.zip.le16, comment.len] }] }]
+      - set: [rec, { call: [bytes.concat, rec, comment] }]
+      - return: [rec]
+
+- def:
+    name: main
+    return: i32
+    body:
+      - decl: [fails, i32, 0]
+      - set: [fails, { +: [fails, { call: [check, "le16", { call: [bytes.to_hex, { call: [kontor.zip.le16, 513] }] }, "0102"] }] }]
+      - set: [fails, { +: [fails, { call: [check, "le32", { call: [bytes.to_hex, { call: [kontor.zip.le32, 2175008768] }] }, "0000a481"] }] }]
+      - set: [fails, { +: [fails, { call: [check, "le32 max", { call: [bytes.to_hex, { call: [kontor.zip.le32, 4294967295] }] }, "ffffffff"] }] }]
+      - decl: [buf, buffer<u8>, { call: [bytes.from_hex, "0102a481ffffffff"] }]
+      - set: [fails, { +: [fails, { call: [check, "u16", "${{ call: [kontor.zip.u16, buf, 0] }}", "513"] }] }]
+      - set: [fails, { +: [fails, { call: [check, "u32", "${{ call: [kontor.zip.u32, buf, 2] }}", "4294935041"] }] }]
+      - set: [fails, { +: [fails, { call: [check, "u32 max", "${{ call: [kontor.zip.u32, buf, 4] }}", "4294967295"] }] }]
+      - set: [fails, { +: [fails, { call: [check, "dos time", "${{ call: [kontor.zip.dos_datetime, 1797150611999] }}", "1569539013"] }] }]
+      - set: [fails, { +: [fails, { call: [check, "dos time leap day", "${{ call: [kontor.zip.dos_datetime, 951868799000] }}", "677232509"] }] }]
+      - set: [fails, { +: [fails, { call: [check, "dos time before 1980", "${{ call: [kontor.zip.dos_datetime, 0] }}", "2162688"] }] }]
+
+      # The end record: at the very end, behind a comment, absent.
+      - decl: [junk, buffer<u8>, { call: [bytes.from_string, "local data ...."] }]
+      - decl: [none, buffer<u8>, { call: [bytes.from_hex, ""] }]
+      # A comment that itself holds the end record's signature.
+      - decl: [tricky, buffer<u8>, { call: [bytes.concat, { call: [bytes.from_hex, "504b0506"] }, " in a comment"] }]
+      - decl: [plain, buffer<u8>, { call: [bytes.concat, junk, { call: [eocd, 3, 100, 7, none] }] }]
+      - set: [fails, { +: [fails, { call: [check, "eocd at end", "${{ call: [kontor.zip.find_eocd, plain] }}", "15"] }] }]
+      - decl: [commented, buffer<u8>, { call: [bytes.concat, junk, { call: [eocd, 3, 100, 7, tricky] }] }]
+      - set: [fails, { +: [fails, { call: [check, "eocd before comment", "${{ call: [kontor.zip.find_eocd, commented] }}", "15"] }] }]
+      - set: [fails, { +: [fails, { call: [check, "no eocd", "${{ call: [kontor.zip.find_eocd, junk] }}", "-1"] }] }]
+      - decl: [cut, buffer<u8>, { call: [bytes.slice, plain, 0, 30] }]
+      - set: [fails, { +: [fails, { call: [check, "truncated eocd", "${{ call: [kontor.zip.find_eocd, cut] }}", "-1"] }] }]
+
+      # ZIP64 markers in an end record.
+      - set: [fails, { +: [fails, { call: [check, "plain is no zip64", "${{ call: [kontor.zip.is_zip64, plain, 15] }}", "0"] }] }]
+      - decl: [many, buffer<u8>, { call: [bytes.concat, junk, { call: [eocd, 65535, 100, 7, none] }] }]
+      - set: [fails, { +: [fails, { call: [check, "0xFFFF entries", "${{ call: [kontor.zip.is_zip64, many, 15] }}", "1"] }] }]
+      - decl: [far, buffer<u8>, { call: [bytes.concat, junk, { call: [eocd, 3, 100, 4294967295, none] }] }]
+      - set: [fails, { +: [fails, { call: [check, "0xFFFFFFFF offset", "${{ call: [kontor.zip.is_zip64, far, 15] }}", "1"] }] }]
+      - decl: [locator, buffer<u8>, { call: [bytes.from_hex, "504b06070000000000000000000000000100000000"] }]
+      - decl: [with_loc, buffer<u8>, { call: [bytes.concat, { call: [bytes.concat, { call: [bytes.slice, locator, 0, 20] }, { call: [eocd, 3, 100, 7, none] }] }, junk] }]
+      - set: [fails, { +: [fails, { call: [check, "zip64 locator", "${{ call: [kontor.zip.is_zip64, with_loc, 20] }}", "1"] }] }]
+
+      - print: ["zip tests failed: ${fails}"]
+      - return: [fails]
