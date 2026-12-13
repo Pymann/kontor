@@ -12,18 +12,26 @@ or repacking the entries already in it.
 
 ## 1. API
 
-- **ZA-01** `POST /generic/<path>?entry=<name>` (alias
-  `/api/v1/generic/<path>`) adds the request body as the entry `<name>` to
-  the ZIP archive stored at `<path>`.  Right: `write` on `generic/<path>`
-  (doc/spec/permissions.md), the same as a `PUT` of that path.
-- **ZA-02** Query parameters:
-  - `entry` (required) — the name of the new entry inside the archive,
-    percent-encoded.  Same rules as a generic path: relative, `/` as the
-    separator, no `..`, no `.`, no empty segment, no `\`, at most 65535
-    bytes → else `400` `{"code":"bad_entry"}`.
-  - `method` — `deflate` (default) or `store`.  `deflate` stores the entry
-    uncompressed when deflating does not make it smaller.  Anything else →
-    `400` `{"code":"bad_method"}`.
+- **ZA-01** `POST /generic/<archive>.zip/<name>` (alias
+  `/api/v1/generic/…`) adds the request body as the entry `<name>` to the
+  ZIP archive stored at `<archive>.zip`.  The URL reads like a path into
+  the archive: everything after the `.zip/` is the path inside it, so no
+  query parameter and no escaping beyond normal URL encoding is needed.
+  Right: `write` on `generic/<archive>.zip` (doc/spec/permissions.md), the
+  same as a `PUT` of the archive.
+- **ZA-01a** Where the archive ends: the first path segment that ends in
+  `.zip` (any case) and is a stored generic file.  Segments ending in
+  `.zip` that are directories (`old.zip/` holding files) are passed over.
+  No such file → `404` `{"code":"not_found"}`.  A plain
+  `POST /generic/<archive>.zip` without an entry path → `400`
+  `{"code":"bad_entry"}`.
+- **ZA-02** The entry path and the method:
+  - `<name>` (required) — percent-decoded like any generic path, same rules:
+    `/` as the separator, no `..`, no `.`, no empty segment (so no trailing
+    `/`), no `\`, at most 65535 bytes → else `400` `{"code":"bad_entry"}`.
+  - `?method=` — `deflate` (default) or `store`.  `deflate` stores the
+    entry uncompressed when deflating does not make it smaller.  Anything
+    else → `400` `{"code":"bad_method"}`.
 - **ZA-03** Headers, all optional:
   - `X-Checksum-Sha256` — sha256 of the body (the new entry's content),
     checked as on a `PUT`: mismatch → `400`.
@@ -47,7 +55,7 @@ or repacking the entries already in it.
   | Status | `code` | When |
   |---|---|---|
   | `400` | `bad_entry`, `bad_method` | ZA-02 |
-  | `404` | `not_found` | no generic file at `<path>` |
+  | `404` | `not_found` | no stored `.zip` file in the URL (ZA-01a) |
   | `409` | `entry_exists` | the archive already has an entry `<name>` (also `<name>/` as a directory) |
   | `412` | `changed` | ZA-03 `If-Match` |
   | `413` | `entry_too_large` | the body is larger than 1 GiB (ZA-12) |
@@ -126,7 +134,9 @@ or repacking the entries already in it.
     `method=deflate` a deflated one; a second append to the result works
     (entry count 2 → 3 → 4); a name with UTF-8 characters keeps them;
   - an archive with a stub in front (a self-extracting layout) stays valid;
-  - errors of ZA-05: missing and bad `entry`, bad `method`, missing path,
+  - the entry path in the URL: nested (`docs/a/b.txt`), percent-encoded
+    UTF-8, `.ZIP` in capitals, a directory named `x.zip/` passed over;
+  - errors of ZA-05: missing and bad entry paths, bad `method`, missing archive,
     existing entry, `If-Match` mismatch (and a match succeeds), checksum
     mismatch, a file that is no ZIP, a ZIP64 end record; after each the
     archive's sha256 is unchanged;
