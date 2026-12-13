@@ -26,7 +26,8 @@ or repacking the entries already in it.
   `POST /generic/<archive>.zip` without an entry path → `400`
   `{"code":"bad_entry"}`.
 - **ZA-02** The entry path and the method:
-  - `<name>` (required) — percent-decoded like any generic path, same rules:
+  - `<name>` (required) — percent-decoded (`%C3%9C` → `Ü`; `+` and `&`
+    stay as they are, as in any URL path), then the rules of a generic path:
     `/` as the separator, no `..`, no `.`, no empty segment (so no trailing
     `/`), no `\`, at most 65535 bytes → else `400` `{"code":"bad_entry"}`.
   - `?method=` — `deflate` (default) or `store`.  `deflate` stores the
