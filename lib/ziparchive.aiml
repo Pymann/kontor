@@ -1,0 +1,338 @@
+# kontor.zip — appending one entry to a ZIP archive without repacking it
+# (doc/spec/zip_append.md).
+#
+# The archive is never unpacked: the bytes up to its central directory are
+# copied as they are, the new entry goes behind them, then the old central
+# directory, the new entry's record and a new end record (ZA-06).  Only the
+# new entry is read into memory, checksummed and deflated.
+
+- namespace: kontor.zip
+
+# What `inspect` found out about an archive.
+- model:
+    name: Info
+    fields:
+      - [status, string, ""]     # "" ok | not_zip | zip64 | missing
+      - [cd_off, i64, 0]         # central directory: offset and size
+      - [cd_size, i64, 0]
+      - [count, i64, 0]          # entries
+      - [eocd_off, i64, 0]       # end record, absolute
+      - [comment_len, i64, 0]
+      - [has_name, i32, 0]       # the asked-for name (or name/) is an entry
+
+# What `append` is to do.
+- model:
+    name: Job
+    fields:
+      - [src, string, ""]        # the archive, checked by `inspect`
+      - [name, string, ""]       # the new entry's name
+      - [body, string, ""]       # file with the new entry's content
+      - [method, string, ""]     # deflate | store
+      - [now_ms, i64, 0]
+      - [dst, string, ""]        # the new archive (must not exist)
+
+# What `append` wrote.
+- model:
+    name: Added
+    fields:
+      - [status, string, ""]     # "" ok | zip64 | io
+      - [crc32, i64, 0]
+      - [size, i64, 0]
+      - [compressed_size, i64, 0]
+      - [method, string, ""]     # deflate | store
+      - [entries, i64, 0]
+
+# ── little-endian fields ─────────────────────────────────────────────────────
+- def:
+    name: le16
+    args: [[value, i64]]
+    return: buffer<u8>
+    body:
+      - return: [{ call: [bytes.concat, { call: [bytes.from_u8, { "%": [value, 256] }] }, { call: [bytes.from_u8, { "%": [{ /: [value, 256] }, 256] }] }] }]
+
+- def:
+    name: le32
+    args: [[value, i64]]
+    return: buffer<u8>
+    body:
+      - return: [{ call: [bytes.concat, { call: [kontor.zip.le16, { "%": [value, 65536] }] }, { call: [kontor.zip.le16, { "%": [{ /: [value, 65536] }, 65536] }] }] }]
+
+- def:
+    name: u16
+    args: [[buf, buffer<u8>], [off, i64]]
+    return: i64
+    body:
+      - decl: [low, i64, { call: [bytes.u8, buf, off] }]
+      - decl: [high, i64, { call: [bytes.u8, buf, { +: [off, 1] }] }]
+      - return: [{ +: [low, { "*": [high, 256] }] }]
+
+- def:
+    name: u32
+    args: [[buf, buffer<u8>], [off, i64]]
+    return: i64
+    body:
+      - decl: [low, i64, { call: [kontor.zip.u16, buf, off] }]
+      - decl: [high, i64, { call: [kontor.zip.u16, buf, { +: [off, 2] }] }]
+      - return: [{ +: [low, { "*": [high, 65536] }] }]
+
+# 1 when `buf` holds the 4-byte signature PK<a><b> at `off`.
+- def:
+    name: sig_at
+    args: [[buf, buffer<u8>], [off, i64], [third, i64], [fourth, i64]]
+    return: i32
+    body:
+      - if:
+          condition: { or: [{ lt: [off, 0] }, { gt: [{ +: [off, 4] }, buf.len] }] }
+          then:
+            - return: [0]
+      - if:
+          condition:
+            and:
+              - { eq: [{ call: [bytes.u8, buf, off] }, 80] }
+              - { eq: [{ call: [bytes.u8, buf, { +: [off, 1] }] }, 75] }
+              - { eq: [{ call: [bytes.u8, buf, { +: [off, 2] }] }, third] }
+              - { eq: [{ call: [bytes.u8, buf, { +: [off, 3] }] }, fourth] }
+          then:
+            - return: [1]
+      - return: [0]
+
+# ── MS-DOS time (ZA-07) ──────────────────────────────────────────────────────
+# Unix milliseconds → (date << 16) | time, UTC; before 1980 → 1980-01-01.
+- def:
+    name: dos_datetime
+    args: [[millis, i64]]
+    return: i64
+    body:
+      - decl: [secs, i64, { /: [millis, 1000] }]
+      - if: { condition: { lt: [secs, 315532800] }, then: [{ set: [secs, 315532800] }] }
+      - decl: [days, i64, { /: [secs, 86400] }]
+      - decl: [rest, i64, { "%": [secs, 86400] }]
+      # civil_from_days (H. Hinnant), days since 1970-01-01, here never negative
+      - decl: [zday, i64, { +: [days, 719468] }]
+      - decl: [era, i64, { /: [zday, 146097] }]
+      - decl: [doe, i64, { -: [zday, { "*": [era, 146097] }] }]
+      - decl: [yoe, i64, { /: [{ -: [{ -: [{ +: [doe, { /: [doe, 36524] }] }, { /: [doe, 1460] }] }, { /: [doe, 146096] }] }, 365] }]
+      - decl: [year, i64, { +: [yoe, { "*": [era, 400] }] }]
+      - decl: [doy, i64, { -: [doe, { -: [{ +: [{ "*": [365, yoe] }, { /: [yoe, 4] }] }, { /: [yoe, 100] }] }] }]
+      - decl: [mpos, i64, { /: [{ +: [{ "*": [5, doy] }, 2] }, 153] }]
+      - decl: [day, i64, { +: [{ -: [doy, { /: [{ +: [{ "*": [153, mpos] }, 2] }, 5] }] }, 1] }]
+      - decl: [month, i64, { +: [mpos, 3] }]
+      - if:
+          condition: { ge: [mpos, 10] }
+          then:
+            - set: [month, { -: [mpos, 9] }]
+      - if: { condition: { le: [month, 2] }, then: [{ set: [year, { +: [year, 1] }] }] }
+      - decl: [hour, i64, { /: [rest, 3600] }]
+      - decl: [minute, i64, { /: [{ "%": [rest, 3600] }, 60] }]
+      - decl: [second, i64, { "%": [rest, 60] }]
+      - decl: [date, i64, { +: [{ +: [{ "*": [{ -: [year, 1980] }, 512] }, { "*": [month, 32] }] }, day] }]
+      - decl: [tod, i64, { +: [{ +: [{ "*": [hour, 2048] }, { "*": [minute, 32] }] }, { /: [second, 2] }] }]
+      - return: [{ +: [{ "*": [date, 65536] }, tod] }]
+
+# ── reading an archive (ZA-10, ZA-11) ────────────────────────────────────────
+# Offset of the end record in `tail` (the archive's last bytes): the last
+# signature whose record and comment end exactly at the end; -1 if none.
+- def:
+    name: find_eocd
+    args: [[tail, buffer<u8>]]
+    return: i64
+    body:
+      - decl: [pos, i64, { -: [tail.len, 22] }]
+      - while:
+          condition: { ge: [pos, 0] }
+          body:
+            - if:
+                condition: { eq: [{ call: [kontor.zip.sig_at, tail, pos, 5, 6] }, 1] }
+                then:
+                  - decl: [clen, i64, { call: [kontor.zip.u16, tail, { +: [pos, 20] }] }]
+                  - if:
+                      condition: { eq: [{ +: [{ +: [pos, 22] }, clen] }, tail.len] }
+                      then:
+                        - return: [pos]
+            - set: [pos, { -: [pos, 1] }]
+      - return: [-1]
+
+# 1 when the end record at `pos` in `tail` belongs to a ZIP64 archive.
+- def:
+    name: is_zip64
+    args: [[tail, buffer<u8>], [pos, i64]]
+    return: i32
+    body:
+      - if:
+          condition:
+            or:
+              - { eq: [{ call: [kontor.zip.u16, tail, { +: [pos, 8] }] }, 65535] }
+              - { eq: [{ call: [kontor.zip.u16, tail, { +: [pos, 10] }] }, 65535] }
+              - { eq: [{ call: [kontor.zip.u32, tail, { +: [pos, 12] }] }, 4294967295] }
+              - { eq: [{ call: [kontor.zip.u32, tail, { +: [pos, 16] }] }, 4294967295] }
+          then:
+            - return: [1]
+      - return: [{ call: [kontor.zip.sig_at, tail, { -: [pos, 20] }, 6, 7] }]
+
+# Checks the archive at `path` (`size` bytes) and looks for entry `name`.
+- def:
+    name: inspect
+    args: [[path, string], [size, i64], [name, string]]
+    return: kontor.zip.Info
+    body:
+      - decl: [info, kontor.zip.Info]
+      - set: [info.status, "not_zip"]
+      - if: { condition: { lt: [size, 22] }, then: [{ return: [info] }] }
+      - decl: [tail_len, i64, size]
+      - if: { condition: { gt: [tail_len, 65557] }, then: [{ set: [tail_len, 65557] }] }
+      - decl: [tail_off, i64, { -: [size, tail_len] }]
+      - decl: [tail, buffer<u8>, { call: [bytes.file_slice, path, tail_off, tail_len] }]
+      - if: { condition: { neq: [tail.len, tail_len] }, then: [{ return: [info] }] }
+      - decl: [pos, i64, { call: [kontor.zip.find_eocd, tail] }]
+      - if: { condition: { lt: [pos, 0] }, then: [{ return: [info] }] }
+      - if:
+          condition: { eq: [{ call: [kontor.zip.is_zip64, tail, pos] }, 1] }
+          then:
+            - set: [info.status, "zip64"]
+            - return: [info]
+      - decl: [disk, i64, { call: [kontor.zip.u16, tail, { +: [pos, 4] }] }]
+      - decl: [cd_disk, i64, { call: [kontor.zip.u16, tail, { +: [pos, 6] }] }]
+      - decl: [on_disk, i64, { call: [kontor.zip.u16, tail, { +: [pos, 8] }] }]
+      - set: [info.count, { call: [kontor.zip.u16, tail, { +: [pos, 10] }] }]
+      - set: [info.cd_size, { call: [kontor.zip.u32, tail, { +: [pos, 12] }] }]
+      - set: [info.cd_off, { call: [kontor.zip.u32, tail, { +: [pos, 16] }] }]
+      - set: [info.comment_len, { call: [kontor.zip.u16, tail, { +: [pos, 20] }] }]
+      - set: [info.eocd_off, { +: [tail_off, pos] }]
+      - if:
+          condition:
+            or:
+              - { neq: [disk, 0] }
+              - { neq: [cd_disk, 0] }
+              - { neq: [on_disk, info.count] }
+              - { neq: [{ +: [info.cd_off, info.cd_size] }, info.eocd_off] }
+          then:
+            - return: [info]
+      # Walk the central directory: every record in place, the count right.
+      - decl: [cdir, buffer<u8>, { call: [bytes.file_slice, path, info.cd_off, info.cd_size] }]
+      - if: { condition: { neq: [cdir.len, info.cd_size] }, then: [{ return: [info] }] }
+      - decl: [dir_name, string, "${name}/"]
+      - decl: [cur, i64, 0]
+      - decl: [seen, i64, 0]
+      - while:
+          condition: { lt: [cur, cdir.len] }
+          body:
+            - if:
+                condition: { or: [{ gt: [{ +: [cur, 46] }, cdir.len] }, { eq: [{ call: [kontor.zip.sig_at, cdir, cur, 1, 2] }, 0] }] }
+                then:
+                  - return: [info]
+            - decl: [nlen, i64, { call: [kontor.zip.u16, cdir, { +: [cur, 28] }] }]
+            - decl: [xlen, i64, { call: [kontor.zip.u16, cdir, { +: [cur, 30] }] }]
+            - decl: [klen, i64, { call: [kontor.zip.u16, cdir, { +: [cur, 32] }] }]
+            - decl: [next, i64, { +: [{ +: [{ +: [{ +: [cur, 46] }, nlen] }, xlen] }, klen] }]
+            - if: { condition: { gt: [next, cdir.len] }, then: [{ return: [info] }] }
+            - decl: [entry, string, { call: [bytes.text, cdir, { +: [cur, 46] }, nlen] }]
+            - if:
+                condition: { or: [{ eq: [entry, name] }, { eq: [entry, dir_name] }] }
+                then:
+                  - set: [info.has_name, 1]
+            - set: [seen, { +: [seen, 1] }]
+            - set: [cur, next]
+      - if: { condition: { neq: [seen, info.count] }, then: [{ return: [info] }] }
+      - set: [info.status, ""]
+      - return: [info]
+
+# ── writing (ZA-06, ZA-07) ───────────────────────────────────────────────────
+# Writes to `dst` (must not exist) the archive `src` (checked by `inspect`)
+# with the file `body` added as entry `name`.  `method`: deflate | store.
+- def:
+    name: append
+    args: [[job, kontor.zip.Job], [info, kontor.zip.Info]]
+    return: kontor.zip.Added
+    body:
+      - decl: [out, kontor.zip.Added]
+      - set: [out.status, "io"]
+      - decl: [data, buffer<u8>, { call: [bytes.read_file, job.body] }]
+      - set: [out.size, data.len]
+      - set: [out.crc32, { call: [bytes.crc32, data] }]
+      - decl: [payload, buffer<u8>, data]
+      - decl: [code, i64, 0]
+      - set: [out.method, "store"]
+      - if:
+          condition: { and: [{ eq: [job.method, "deflate"] }, { gt: [data.len, 0] }] }
+          then:
+            # bytes.zlib = 2-byte header, raw deflate, 4-byte Adler-32.
+            - decl: [zbuf, buffer<u8>, { call: [bytes.zlib, data, 6] }]
+            - if:
+                condition: { lt: [{ -: [zbuf.len, 6] }, data.len] }
+                then:
+                  - set: [payload, { call: [bytes.slice, zbuf, 2, { -: [zbuf.len, 6] }] }]
+                  - set: [code, 8]
+                  - set: [out.method, "deflate"]
+      - set: [out.compressed_size, payload.len]
+      - decl: [name_raw, buffer<u8>, { call: [bytes.from_string, job.name] }]
+      - decl: [nlen, i64, name_raw.len]
+      - decl: [stamp, i64, { call: [kontor.zip.dos_datetime, job.now_ms] }]
+      - decl: [dos_time, i64, { "%": [stamp, 65536] }]
+      - decl: [dos_date, i64, { /: [stamp, 65536] }]
+      - decl: [local_len, i64, { +: [30, nlen] }]
+      - decl: [new_cd_off, i64, { +: [{ +: [info.cd_off, local_len] }, payload.len] }]
+      - decl: [new_cd_size, i64, { +: [{ +: [info.cd_size, 46] }, nlen] }]
+      - set: [out.entries, { +: [info.count, 1] }]
+      - if:
+          condition: { or: [{ gt: [out.entries, 65535] }, { ge: [{ +: [new_cd_off, new_cd_size] }, 4294967295] }] }
+          then:
+            - set: [out.status, "zip64"]
+            - return: [out]
+      # The part every header shares: version 20, UTF-8 flag, method, time, CRC, sizes.
+      - decl: [common, buffer<u8>, { call: [kontor.zip.le16, 20] }]
+      - set: [common, { call: [bytes.concat, common, { call: [kontor.zip.le16, 2048] }] }]
+      - set: [common, { call: [bytes.concat, common, { call: [kontor.zip.le16, code] }] }]
+      - set: [common, { call: [bytes.concat, common, { call: [kontor.zip.le16, dos_time] }] }]
+      - set: [common, { call: [bytes.concat, common, { call: [kontor.zip.le16, dos_date] }] }]
+      - set: [common, { call: [bytes.concat, common, { call: [kontor.zip.le32, out.crc32] }] }]
+      - set: [common, { call: [bytes.concat, common, { call: [kontor.zip.le32, payload.len] }] }]
+      - set: [common, { call: [bytes.concat, common, { call: [kontor.zip.le32, data.len] }] }]
+      - set: [common, { call: [bytes.concat, common, { call: [kontor.zip.le16, nlen] }] }]
+      - set: [common, { call: [bytes.concat, common, { call: [kontor.zip.le16, 0] }] }]
+      # 1. the old archive up to its central directory
+      - if:
+          condition: { gt: [info.cd_off, 0] }
+          then:
+            - if:
+                condition: { neq: [{ call: [bytes.copy_range, job.src, 0, info.cd_off, job.dst] }, info.cd_off] }
+                then:
+                  - return: [out]
+      # 2. local header, data
+      - decl: [local, buffer<u8>, { call: [bytes.concat, { call: [bytes.from_hex, "504b0304"] }, common] }]
+      - set: [local, { call: [bytes.concat, local, name_raw] }]
+      - if: { condition: { neq: [{ call: [bytes.append_file, job.dst, local] }, local.len] }, then: [{ return: [out] }] }
+      - if:
+          condition: { gt: [payload.len, 0] }
+          then:
+            - if: { condition: { neq: [{ call: [bytes.append_file, job.dst, payload] }, payload.len] }, then: [{ return: [out] }] }
+      # 3. the old central directory
+      - if:
+          condition: { gt: [info.cd_size, 0] }
+          then:
+            - if:
+                condition: { neq: [{ call: [bytes.copy_range, job.src, info.cd_off, info.cd_size, job.dst] }, info.cd_size] }
+                then:
+                  - return: [out]
+      # 4. the new record: made by Unix (3) / 3.0, no comment, disk 0, mode 0100644
+      - decl: [rec, buffer<u8>, { call: [bytes.concat, { call: [bytes.from_hex, "504b01021e03"] }, common] }]
+      - set: [rec, { call: [bytes.concat, rec, { call: [bytes.from_hex, "00000000000000"] }] }]
+      - set: [rec, { call: [bytes.concat, rec, { call: [bytes.from_hex, "00a481"] }] }]
+      - set: [rec, { call: [bytes.concat, rec, { call: [kontor.zip.le32, info.cd_off] }] }]
+      - set: [rec, { call: [bytes.concat, rec, name_raw] }]
+      # 5. the end record with the old comment
+      - set: [rec, { call: [bytes.concat, rec, { call: [bytes.from_hex, "504b050600000000"] }] }]
+      - set: [rec, { call: [bytes.concat, rec, { call: [kontor.zip.le16, out.entries] }] }]
+      - set: [rec, { call: [bytes.concat, rec, { call: [kontor.zip.le16, out.entries] }] }]
+      - set: [rec, { call: [bytes.concat, rec, { call: [kontor.zip.le32, new_cd_size] }] }]
+      - set: [rec, { call: [bytes.concat, rec, { call: [kontor.zip.le32, new_cd_off] }] }]
+      - set: [rec, { call: [bytes.concat, rec, { call: [kontor.zip.le16, info.comment_len] }] }]
+      - if: { condition: { neq: [{ call: [bytes.append_file, job.dst, rec] }, rec.len] }, then: [{ return: [out] }] }
+      - if:
+          condition: { gt: [info.comment_len, 0] }
+          then:
+            - if:
+                condition: { neq: [{ call: [bytes.copy_range, job.src, { +: [info.eocd_off, 22] }, info.comment_len, job.dst] }, info.comment_len] }
+                then:
+                  - return: [out]
+      - set: [out.status, ""]
+      - return: [out]

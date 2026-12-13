@@ -166,6 +166,14 @@
             - decl: [code, string, { call: [kontor.http.error_code, status] }]
             - call: [<.json, status, "{\"error\":${msg_json},\"code\":\"${code}\"}"]
 
+      # An error with its own machine-readable code ({"error","code"}).
+      - def:
+          name: fail
+          args: [[status, i32], [code, string], [message, string]]
+          body:
+            - decl: [msg_json, string, { call: [kontor.text.json_str, message] }]
+            - call: [<.json, status, "{\"error\":${msg_json},\"code\":\"${code}\"}"]
+
       # Streams a file (Range-aware) with the given content type.
       - def:
           name: file

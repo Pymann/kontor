@@ -16,6 +16,7 @@
 
 - import: "lib/api.aiml"
 - import: "lib/runcert_api.aiml"
+- import: "lib/zip_api.aiml"
 - import: "lib/license/pymann.aiml"
 
 - decl: [g_api, ptr<kontor.api.RepositoryApi>]
@@ -185,6 +186,17 @@
       - call: [g_lock.acquire]
       - decl: [xch, ptr<kontor.http.Exchange>, { call: [wrap, req, resp] }]
       - call: [g_api.generic_put, xch]
+      - call: [g_lock.release]
+      - call: [untrack, tid]
+
+- def:
+    name: on_generic_post
+    args: [[req, http_request_handle], [resp, http_response_handle]]
+    body:
+      - decl: [tid, i64, { call: [track_upload, req] }]
+      - call: [g_lock.acquire]
+      - decl: [xch, ptr<kontor.http.Exchange>, { call: [wrap, req, resp] }]
+      - call: [kontor.zipapi.add, g_api, xch]
       - call: [g_lock.release]
       - call: [untrack, tid]
 
@@ -1045,6 +1057,7 @@
       - call: [srv.route, "PUT", "/exodus/:name/:version/package", on_package_put]
       - call: [srv.route, "GET", "/exodus/:name/:version/package", on_package_get]
       - call: [srv.route, "PUT", "/generic/*", on_generic_put]
+      - call: [srv.route, "POST", "/generic/*", on_generic_post]
       - call: [srv.route, "GET", "/generic/*", on_generic_get]
       # F-G1: HEAD asks "do you have it?" -- size and X-Checksum-Sha256, no body.
       - call: [srv.route, "HEAD", "/generic/*", on_generic_get]
@@ -1054,6 +1067,7 @@
       - call: [srv.route, "PUT", "/api/v1/exodus/:name/:version/package", on_package_put]
       - call: [srv.route, "GET", "/api/v1/exodus/:name/:version/package", on_package_get]
       - call: [srv.route, "PUT", "/api/v1/generic/*", on_generic_put]
+      - call: [srv.route, "POST", "/api/v1/generic/*", on_generic_post]
       - call: [srv.route, "GET", "/api/v1/generic/*", on_generic_get]
       # F-G1: HEAD asks "do you have it?" -- size and X-Checksum-Sha256, no body.
       - call: [srv.route, "HEAD", "/api/v1/generic/*", on_generic_get]

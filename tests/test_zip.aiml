@@ -40,7 +40,7 @@
       - set: [fails, { +: [fails, { call: [check, "le32 max", { call: [bytes.to_hex, { call: [kontor.zip.le32, 4294967295] }] }, "ffffffff"] }] }]
       - decl: [buf, buffer<u8>, { call: [bytes.from_hex, "0102a481ffffffff"] }]
       - set: [fails, { +: [fails, { call: [check, "u16", "${{ call: [kontor.zip.u16, buf, 0] }}", "513"] }] }]
-      - set: [fails, { +: [fails, { call: [check, "u32", "${{ call: [kontor.zip.u32, buf, 2] }}", "4294935041"] }] }]
+      - set: [fails, { +: [fails, { call: [check, "u32", "${{ call: [kontor.zip.u32, buf, 2] }}", "4294934948"] }] }]
       - set: [fails, { +: [fails, { call: [check, "u32 max", "${{ call: [kontor.zip.u32, buf, 4] }}", "4294967295"] }] }]
       - set: [fails, { +: [fails, { call: [check, "dos time", "${{ call: [kontor.zip.dos_datetime, 1797150611999] }}", "1569539013"] }] }]
       - set: [fails, { +: [fails, { call: [check, "dos time leap day", "${{ call: [kontor.zip.dos_datetime, 951868799000] }}", "677232509"] }] }]

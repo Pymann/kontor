@@ -1,0 +1,127 @@
+# kontor.zipapi — POST /generic/<path>?entry=<name>: one more entry in a
+# stored ZIP archive, without repacking it (doc/spec/zip_append.md).  A free
+# function over the RepositoryApi, so lib/api.aiml stays under the file-size
+# limit (aiml spec/49 §3); kontor.aiml routes to it under the lock.
+
+- namespace: kontor.zipapi
+
+- import: "api.aiml"
+- import: "ziparchive.aiml"
+
+# POST /generic/<path>?entry=<name>: adds the body as one more entry to
+# the stored ZIP archive without repacking it (doc/spec/zip_append.md).
+- def:
+    name: add
+    static_off: ["str_cmp"]
+    args: [[api, ref<kontor.api.RepositoryApi>], [xch, ref<kontor.http.Exchange>]]
+    body:
+      - decl: [rel, string, { call: [api.generic_path, xch] }]
+      - if: { condition: { eq: [rel.len, 0] }, then: [{ return: [] }] }
+      - decl: [who, kontor.auth.Principal, { call: [api.authorize_on, xch, "write", "generic/${rel}"] }]
+      - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
+      # ZA-02: the entry name and the method
+      - decl: [entry, string, { call: [xch.query, "entry"] }]
+      - if:
+          condition: { or: [{ gt: [entry.len, 65535] }, { eq: [{ call: [kontor.text.safe_rel_path, entry] }, 0] }] }
+          then:
+            - call: [xch.fail, 400, "bad_entry", "invalid entry name"]
+            - return: []
+      - decl: [method, string, { call: [xch.query, "method"] }]
+      - if: { condition: { eq: [method.len, 0] }, then: [{ set: [method, "deflate"] }] }
+      - if:
+          condition: { and: [{ neq: [method, "deflate"] }, { neq: [method, "store"] }] }
+          then:
+            - call: [xch.fail, 400, "bad_method", "method must be deflate or store"]
+            - return: []
+      # The archive as it is now, and ZA-03 If-Match
+      - decl: [dir, string, "${api.data_dir}/generic/${rel}"]
+      - decl: [digest, string, { call: [kontor.store.read_text, "${dir}/blob.sha256"] }]
+      - if:
+          condition: { eq: [digest.len, 0] }
+          then:
+            - call: [xch.fail, 404, "not_found", "not found"]
+            - return: []
+      - decl: [if_match, string, { call: [xch.header, "if-match"] }]
+      - decl: [want, string, { call: [if_match.replace, "\"", ""] }]
+      - set: [want, { call: [want.trim] }]
+      - if:
+          condition: { and: [{ gt: [want.len, 0] }, { neq: [{ call: [want.lower] }, digest] }] }
+          then:
+            - call: [xch.fail, 412, "changed", "the archive is ${digest} now"]
+            - return: []
+      - if:
+          condition: { gt: [{ call: [xch.body_len] }, 1073741824] }
+          then:
+            - call: [xch.fail, 413, "entry_too_large", "an entry may be at most 1 GiB"]
+            - return: []
+      - decl: [blob, string, { call: [kontor.store.blob_path, api.data_dir, digest] }]
+      - decl: [info, kontor.zip.Info, { call: [kontor.zip.inspect, blob, { call: [io.file_size, blob] }, entry] }]
+      - if:
+          condition: { eq: [info.status, "zip64"] }
+          then:
+            - call: [xch.fail, 422, "zip64", "ZIP64 archives are not appended to"]
+            - return: []
+      - if:
+          condition: { gt: [info.status.len, 0] }
+          then:
+            - call: [xch.fail, 422, "not_zip", "${rel} is no ZIP archive"]
+            - return: []
+      - if:
+          condition: { eq: [info.has_name, 1] }
+          then:
+            - call: [xch.fail, 409, "entry_exists", "${rel} already has an entry ${entry}"]
+            - return: []
+      # The new entry's content, checked like an upload (X-Checksum-Sha256)
+      - decl: [part, string, { call: [kontor.store.temp_path, api.data_dir, "zipentry"] }]
+      - if:
+          condition: { neq: [{ call: [xch.body_to_file, part] }, 0] }
+          then:
+            - call: [xch.error, 500, "could not store upload"]
+            - return: []
+      - decl: [expected, string, { call: [xch.header, "x-checksum-sha256"] }]
+      - if:
+          condition: { gt: [expected.len, 0] }
+          then:
+            - decl: [actual, string, { call: [hash.sha256_file, part] }]
+            - if:
+                condition: { neq: [{ call: [expected.lower] }, actual] }
+                then:
+                  - call: [io.remove, part]
+                  - call: [xch.error, 400, "checksum mismatch: body sha256 is ${actual}"]
+                  - return: []
+      - decl: [job, kontor.zip.Job]
+      - set: [job.src, blob]
+      - set: [job.name, entry]
+      - set: [job.body, part]
+      - set: [job.method, method]
+      - set: [job.now_ms, { call: [time.now] }]
+      - set: [job.dst, { call: [kontor.store.temp_path, api.data_dir, "zip"] }]
+      - decl: [added, kontor.zip.Added, { call: [kontor.zip.append, job, info] }]
+      - call: [io.remove, part]
+      - if:
+          condition: { gt: [added.status.len, 0] }
+          then:
+            - call: [io.remove, job.dst]
+            - if:
+                condition: { eq: [added.status, "zip64"] }
+                then:
+                  - call: [xch.fail, 422, "zip64", "the result would need ZIP64"]
+                else:
+                  - call: [xch.error, 500, "could not write the archive"]
+            - return: []
+      - decl: [size, i64, { call: [io.file_size, job.dst] }]
+      - decl: [stored, string, { call: [kontor.store.put_blob_file, api.data_dir, job.dst] }]
+      - if:
+          condition: { eq: [stored.len, 0] }
+          then:
+            - call: [xch.error, 500, "could not store blob"]
+            - return: []
+      - call: [kontor.store.write_text, api.data_dir, dir, "blob.sha256", stored]
+      - call: [api.catalog.stamp, dir, who.name, 0]
+      - call: [log.info, "generic POST ${rel} +${entry} (${size} bytes, ${stored}) by ${who.name}"]
+      - decl: [rel_json, string, { call: [kontor.text.json_str, rel] }]
+      - decl: [entry_json, string, { call: [kontor.text.json_str, entry] }]
+      - decl: [crc_hex, string, { call: [bytes.to_hex, { call: [bytes.from_be32, added.crc32] }] }]
+      - call: [api.hooks.emit, "artifact.published", "{\"path\":${rel_json},\"sha256\":\"${stored}\",\"size\":${size},\"entry\":${entry_json}}"]
+      - decl: [entry_obj, string, "{\"name\":${entry_json},\"size\":${added.size},\"compressed_size\":${added.compressed_size},\"method\":\"${added.method}\",\"crc32\":\"${crc_hex}\"}"]
+      - call: [xch.json, 201, "{\"path\":${rel_json},\"sha256\":\"${stored}\",\"size\":${size},\"previous_sha256\":\"${digest}\",\"entry\":${entry_obj},\"entries\":${added.entries}}"]

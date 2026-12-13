@@ -53,10 +53,11 @@ with open(f"{w}/sfx.zip", "wb") as f:
     f.write(b"#!/bin/sh\nexit 0\n" + b"\0" * 100)
 with zipfile.ZipFile(f"{w}/sfx.zip", "a") as z:
     z.writestr("a.txt", b"a" * 1000, compress_type=zipfile.ZIP_DEFLATED)
-# a ZIP64 end record (forced)
+# ZIP64 end records, forced by a zero limit
+zipfile.ZIP64_LIMIT = 0
 with zipfile.ZipFile(f"{w}/z64.zip", "w", allowZip64=True) as z:
-    with z.open("big", "w", force_zip64=True) as e:
-        e.write(b"x" * 10)
+    z.writestr("big", b"x" * 10)
+zipfile.ZIP64_LIMIT = (1 << 31) - 1
 open(f"{w}/notes.txt", "wb").write(("Notizen äöü\n" * 300).encode())
 open(f"{w}/random.bin", "wb").write(os.urandom(5000))
 open(f"{w}/notzip.bin", "wb").write(b"PK no zip at all " * 10)
@@ -104,7 +105,7 @@ check "incompressible -> stored" "$(add rel/app.zip "entry=random.bin" --data-bi
 check "stored fallback" "$(json "$WORK/body" "(j['entry']['method'], j['entries'])")" "('store', 6)"
 check "UTF-8 name" "$(add rel/app.zip "entry=$(python3 -c 'import urllib.parse; print(urllib.parse.quote("doku/Übersicht.txt"))')" --data-binary 'grüße')" "201"
 fetch rel/app.zip app2.zip
-check "chained archive valid" "$(inspect "$WORK/app2.zip" | head -1)" "None"
+check "chained archive valid" "$(inspect "$WORK/app2.zip" | sed -n 1p)" "None"
 check "names after chaining" "$(python3 -c "import sys,zipfile; print([i.filename for i in zipfile.ZipFile(sys.argv[1]).infolist()])" "$WORK/app2.zip")" "['bin/', 'bin/tool', 'README', 'docs/notes.txt', 'raw/notes.txt', 'random.bin', 'doku/Übersicht.txt']"
 check "content of the UTF-8 entry" "$(python3 -c "import sys,zipfile; print(zipfile.ZipFile(sys.argv[1]).read('doku/Übersicht.txt').decode())" "$WORK/app2.zip")" "grüße"
 check "unix mode 0644" "$(python3 -c "import sys,zipfile; i=zipfile.ZipFile(sys.argv[1]).getinfo('random.bin'); print(oct(i.external_attr >> 16), i.create_system)" "$WORK/app2.zip")" "0o100644 3"
@@ -114,7 +115,7 @@ check "empty entry" "$(json "$WORK/body" "(j['entry']['size'], j['entries'])")" 
 echo "self-extracting stub (ZA-10)"
 check "POST into sfx" "$(add rel/sfx.zip "entry=b.txt" --data-binary 'bbb')" "201"
 fetch rel/sfx.zip sfx1.zip
-check "sfx valid" "$(inspect "$WORK/sfx1.zip" | tr '\n' '|')" "None|a.txt $(python3 -c "import hashlib; print(hashlib.sha256(b'a'*1000).hexdigest()[:12])") 8|b.txt $(python3 -c "import hashlib; print(hashlib.sha256(b'bbb').hexdigest()[:12])") 8|"
+check "sfx valid" "$(inspect "$WORK/sfx1.zip" | tr '\n' '|')" "None|a.txt $(python3 -c "import hashlib; print(hashlib.sha256(b'a'*1000).hexdigest()[:12])") 8|b.txt $(python3 -c "import hashlib; print(hashlib.sha256(b'bbb').hexdigest()[:12])") 0|"
 check "stub kept" "$(head -c 10 "$WORK/sfx1.zip")" "#!/bin/sh"
 
 echo "errors leave the archive alone (ZA-05)"
@@ -153,7 +154,7 @@ check "reader -> 403" "$(as rd:rd-pass-1 -X POST --data-binary x "$BASE/generic/
 check "scoped writer -> 201" "$(as wr:wr-pass-1 -X POST --data-binary x "$BASE/generic/rel/app.zip?entry=wr.txt")" "201"
 check "publisher is the writer" "$(json "$DATA/generic/rel/app.zip/meta.json" "j['publisher']")" "wr"
 fetch rel/app.zip final.zip
-check "final archive valid" "$(inspect "$WORK/final.zip" | head -1)" "None"
+check "final archive valid" "$(inspect "$WORK/final.zip" | sed -n 1p)" "None"
 
 kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
 echo
