@@ -1,4 +1,4 @@
-# kontor.zipapi — POST /generic/<path>?entry=<name>: one more entry in a
+# kontor.zipapi — POST /generic/<archive>.zip/<entry path>: one more entry in a
 # stored ZIP archive, without repacking it (doc/spec/zip_append.md).  A free
 # function over the RepositoryApi, so lib/api.aiml stays under the file-size
 # limit (aiml spec/49 §3); kontor.aiml routes to it under the lock.
