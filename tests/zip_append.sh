@@ -106,11 +106,11 @@ check "unzip -t agrees" "$( (command -v unzip > /dev/null && unzip -tq "$WORK/ap
 check "publisher stamped" "$(json "$DATA/generic/rel/app.zip/meta.json" "j['publisher']")" "admin"
 
 echo "methods, chaining, names (ZA-02, ZA-07)"
-check "X-Entry-Method: store" "$(add "rel/app.zip/raw/notes.txt" -H "X-Entry-Method: store" --data-binary @"$WORK/notes.txt")" "201"
+check "X-Zip-Method: store" "$(add "rel/app.zip/raw/notes.txt" -H "X-Zip-Method: store" --data-binary @"$WORK/notes.txt")" "201"
 check "stored entry" "$(json "$WORK/body" "(j['entry']['method'], j['entry']['compressed_size'] == j['entry']['size'], j['entries'])")" "('store', True, 5)"
 check "incompressible -> stored" "$(add "rel/app.zip/random.bin" --data-binary @"$WORK/random.bin")" "201"
 check "stored fallback" "$(json "$WORK/body" "(j['entry']['method'], j['entries'])")" "('store', 6)"
-check "X-Entry-Method: Deflate (any case)" "$(add "rel/app.zip/raw/deflated.txt" -H "X-Entry-Method: Deflate" --data-binary @"$WORK/notes.txt")" "201"
+check "X-Zip-Method: Deflate (any case)" "$(add "rel/app.zip/raw/deflated.txt" -H "X-Zip-Method: Deflate" --data-binary @"$WORK/notes.txt")" "201"
 check "  deflated" "$(json "$WORK/body" "j['entry']['method']")" "deflate"
 check "?method= of earlier versions -> 400" "$(add "rel/app.zip/q.txt?method=store" --data-binary @"$WORK/notes.txt")" "400"
 check "  code" "$(code)" "bad_method"
@@ -148,7 +148,7 @@ check "  code" "$(code)" "bad_entry"
 for bad in "../x" "/abs" "a//b" "a/./b" "a%5Cb" "dir/"; do
   check "entry '$bad' -> 400" "$(add "rel/app.zip/$bad" --data-binary x)" "400"
 done
-check "bad X-Entry-Method -> 400" "$(add "rel/app.zip/m.txt" -H "X-Entry-Method: bzip2" --data-binary x)" "400"
+check "bad X-Zip-Method -> 400" "$(add "rel/app.zip/m.txt" -H "X-Zip-Method: bzip2" --data-binary x)" "400"
 check "  code" "$(code)" "bad_method"
 check "missing archive -> 404" "$(add "rel/none.zip/x" --data-binary x)" "404"
 check "  code" "$(code)" "not_found"
