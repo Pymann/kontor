@@ -59,8 +59,9 @@ or repacking the entries already in it.
 
   `size` is the new archive's size, `entries` the number of entries in it.
   `replaced` is `true` when an existing entry was replaced (ZA-06a);
-  `dead_bytes` is how many bytes of replaced entries the archive now
-  carries in all, its own replacement included (ZA-06b).
+  `dead_bytes` is how many bytes this request turned into dead weight: the
+  replaced entry's local header, data and data descriptor (ZA-06b); `0`
+  when nothing was replaced.
 - **ZA-05** Errors, nothing changes in any of them:
 
   | Status | `code` | When |
@@ -105,10 +106,9 @@ or repacking the entries already in it.
   moved, unpacked or repacked, and the old data is never read — which is
   the point of this endpoint (ZA-13).  To shed dead weight a client packs
   the archive anew and `PUT`s it; kontor does not compact archives.
-  `dead_bytes` (ZA-04) tells when that is worth it: kontor computes it as
-  the archive's size minus everything a central directory record still
-  points to (local headers and data), minus the central directory, the end
-  record and anything before the first entry.
+  `dead_bytes` (ZA-04) says how much each replacement left behind; kontor
+  reads only the replaced entry's 30-byte local header for it (and, with a
+  data descriptor, its 4-byte signature), never its data.
 - **ZA-07** The new entry: version needed 20, general-purpose flag bit 11
   (UTF-8 name) set, no data descriptor, no extra field, no comment;
   modification time is kontor's clock in UTC as an MS-DOS time; version
