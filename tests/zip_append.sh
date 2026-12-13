@@ -38,7 +38,7 @@ for i in z.infolist():
     print(i.filename, hashlib.sha256(z.read(i)).hexdigest()[:12], i.compress_type)
 PY
 }
-# POST to <archive>.zip/<entry path>[?method=…] (ZA-01); --path-as-is keeps ../ and ./ for the error cases.
+# POST to <archive>.zip/<entry path> (ZA-01); --path-as-is keeps ../ and ./ for the error cases.
 add() { local url="$1"; shift; status --path-as-is -X POST "$@" "$BASE/generic/$url"; }
 
 python3 - "$WORK" <<'PY'
@@ -100,18 +100,22 @@ check "unzip -t agrees" "$( (command -v unzip > /dev/null && unzip -tq "$WORK/ap
 check "publisher stamped" "$(json "$DATA/generic/rel/app.zip/meta.json" "j['publisher']")" "admin"
 
 echo "methods, chaining, names (ZA-02, ZA-07)"
-check "method=store" "$(add "rel/app.zip/raw/notes.txt?method=store" --data-binary @"$WORK/notes.txt")" "201"
+check "X-Zip-Method: store" "$(add "rel/app.zip/raw/notes.txt" -H "X-Zip-Method: store" --data-binary @"$WORK/notes.txt")" "201"
 check "stored entry" "$(json "$WORK/body" "(j['entry']['method'], j['entry']['compressed_size'] == j['entry']['size'], j['entries'])")" "('store', True, 5)"
 check "incompressible -> stored" "$(add "rel/app.zip/random.bin" --data-binary @"$WORK/random.bin")" "201"
 check "stored fallback" "$(json "$WORK/body" "(j['entry']['method'], j['entries'])")" "('store', 6)"
+check "X-Zip-Method: Deflate (any case)" "$(add "rel/app.zip/raw/deflated.txt" -H "X-Zip-Method: Deflate" --data-binary @"$WORK/notes.txt")" "201"
+check "  deflated" "$(json "$WORK/body" "j['entry']['method']")" "deflate"
+check "?method= of earlier versions -> 400" "$(add "rel/app.zip/q.txt?method=store" --data-binary @"$WORK/notes.txt")" "400"
+check "  code" "$(code)" "bad_method"
 check "UTF-8 name" "$(add "rel/app.zip/$(python3 -c 'import urllib.parse; print(urllib.parse.quote("doku/Übersicht.txt"))')" --data-binary 'grüße')" "201"
 fetch rel/app.zip app2.zip
 check "chained archive valid" "$(inspect "$WORK/app2.zip" | sed -n 1p)" "None"
-check "names after chaining" "$(python3 -c "import sys,zipfile; print([i.filename for i in zipfile.ZipFile(sys.argv[1]).infolist()])" "$WORK/app2.zip")" "['bin/', 'bin/tool', 'README', 'docs/notes.txt', 'raw/notes.txt', 'random.bin', 'doku/Übersicht.txt']"
+check "names after chaining" "$(python3 -c "import sys,zipfile; print([i.filename for i in zipfile.ZipFile(sys.argv[1]).infolist()])" "$WORK/app2.zip")" "['bin/', 'bin/tool', 'README', 'docs/notes.txt', 'raw/notes.txt', 'random.bin', 'raw/deflated.txt', 'doku/Übersicht.txt']"
 check "content of the UTF-8 entry" "$(python3 -c "import sys,zipfile; print(zipfile.ZipFile(sys.argv[1]).read('doku/Übersicht.txt').decode())" "$WORK/app2.zip")" "grüße"
 check "unix mode 0644" "$(python3 -c "import sys,zipfile; i=zipfile.ZipFile(sys.argv[1]).getinfo('random.bin'); print(oct(i.external_attr >> 16), i.create_system)" "$WORK/app2.zip")" "0o100644 3"
 check "empty body is an empty entry" "$(add "rel/app.zip/empty.txt" --data-binary '')" "201"
-check "empty entry" "$(json "$WORK/body" "(j['entry']['size'], j['entries'])")" "(0, 8)"
+check "empty entry" "$(json "$WORK/body" "(j['entry']['size'], j['entries'])")" "(0, 9)"
 
 echo "the entry path in the URL (ZA-01a)"
 check "nested entry" "$(add "rel/app.zip/deep/a/b.txt" --data-binary 'deep')" "201"
@@ -138,7 +142,7 @@ check "  code" "$(code)" "bad_entry"
 for bad in "../x" "/abs" "a//b" "a/./b" "a%5Cb" "dir/"; do
   check "entry '$bad' -> 400" "$(add "rel/app.zip/$bad" --data-binary x)" "400"
 done
-check "bad method -> 400" "$(add "rel/app.zip/m.txt?method=bzip2" --data-binary x)" "400"
+check "bad X-Zip-Method -> 400" "$(add "rel/app.zip/m.txt" -H "X-Zip-Method: bzip2" --data-binary x)" "400"
 check "  code" "$(code)" "bad_method"
 check "missing archive -> 404" "$(add "rel/none.zip/x" --data-binary x)" "404"
 check "  code" "$(code)" "not_found"
@@ -157,7 +161,7 @@ check "archive unchanged after errors" "$(sha "$WORK/after.zip")" "$BEFORE"
 check "If-Match match -> 201" "$(add "rel/app.zip/new.txt" -H "If-Match: \"$BEFORE\"" --data-binary x)" "201"
 check "checksum match -> 201" "$(add "rel/app.zip/new2.txt" -H "X-Checksum-Sha256: $(printf y | sha256sum | cut -d' ' -f1)" --data-binary y)" "201"
 check "alias /api/v1/generic" "$(status -X POST --data-binary z "$BASE/api/v1/generic/rel/app.zip/new3.txt")" "201"
-check "  entries" "$(json "$WORK/body" "j['entries']")" "13"
+check "  entries" "$(json "$WORK/body" "j['entries']")" "14"
 
 echo "rights (ZA-01)"
 check "anonymous -> 401" "$(anon -X POST --data-binary x "$BASE/generic/rel/app.zip/anon.txt")" "401"
