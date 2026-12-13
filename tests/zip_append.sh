@@ -59,6 +59,12 @@ zipfile.ZIP64_LIMIT = 0
 with zipfile.ZipFile(f"{w}/z64.zip", "w", allowZip64=True) as z:
     z.writestr("big", b"x" * 10)
 zipfile.ZIP64_LIMIT = (1 << 31) - 1
+# the same name twice (zipfile warns, writes it anyway)
+import warnings
+warnings.simplefilter("ignore")
+with zipfile.ZipFile(f"{w}/dup.zip", "w") as z:
+    z.writestr("twice.txt", b"one")
+    z.writestr("twice.txt", b"two")
 open(f"{w}/notes.txt", "wb").write(("Notizen äöü\n" * 300).encode())
 open(f"{w}/random.bin", "wb").write(os.urandom(5000))
 open(f"{w}/notzip.bin", "wb").write(b"PK no zip at all " * 10)
@@ -162,6 +168,29 @@ check "If-Match match -> 201" "$(add "rel/app.zip/new.txt" -H "If-Match: \"$BEFO
 check "checksum match -> 201" "$(add "rel/app.zip/new2.txt" -H "X-Checksum-Sha256: $(printf y | sha256sum | cut -d' ' -f1)" --data-binary y)" "201"
 check "alias /api/v1/generic" "$(status -X POST --data-binary z "$BASE/api/v1/generic/rel/app.zip/new3.txt")" "201"
 check "  entries" "$(json "$WORK/body" "j['entries']")" "14"
+
+echo "overwrite (ZA-03, ZA-06a, ZA-06b)"
+check "PUT ow.zip" "$(status -X PUT --data-binary @"$WORK/base.zip" "$BASE/generic/rel/ow.zip")" "201"
+check "PUT dup.zip" "$(status -X PUT --data-binary @"$WORK/dup.zip" "$BASE/generic/rel/dup.zip")" "201"
+OW0="$(stat -c %s "$WORK/base.zip")"
+check "no header -> 409" "$(add "rel/ow.zip/README" --data-binary neu)" "409"
+check "X-Zip-Overwrite: false -> 409" "$(add "rel/ow.zip/README" -H "X-Zip-Overwrite: false" --data-binary neu)" "409"
+check "  code" "$(code)" "entry_exists"
+check "X-Zip-Overwrite: yes -> 400" "$(add "rel/ow.zip/README" -H "X-Zip-Overwrite: yes" --data-binary neu)" "400"
+check "  code" "$(code)" "bad_overwrite"
+check "a directory is never replaced" "$(add "rel/ow.zip/bin" -H "X-Zip-Overwrite: true" --data-binary neu)" "409"
+check "a name held twice is never replaced" "$(add "rel/dup.zip/twice.txt" -H "X-Zip-Overwrite: true" --data-binary neu)" "409"
+check "replace README" "$(add "rel/ow.zip/README" -H "X-Zip-Overwrite: True" --data-binary neu)" "201"
+check "  replaced, count unchanged, dead bytes = header + data" "$(json "$WORK/body" "(j['replaced'], j['entries'], j['dead_bytes'])")" "(True, 3, 46)"
+check "  grows by the new entry only" "$(json "$WORK/body" "j['size']")" "$((OW0 + 36 + 3))"
+TOOL_DEAD="$(python3 -c "import sys,zipfile; i=zipfile.ZipFile(sys.argv[1]).getinfo('bin/tool'); print(30 + len(i.filename) + i.compress_size)" "$WORK/base.zip")"
+check "replace bin/tool" "$(add "rel/ow.zip/bin/tool" -H "X-Zip-Overwrite: true" --data-binary 'new tool')" "201"
+check "  dead bytes of a deflated entry" "$(json "$WORK/body" "(j['replaced'], j['dead_bytes'])")" "(True, $TOOL_DEAD)"
+check "new name with overwrite" "$(add "rel/ow.zip/fresh.txt" -H "X-Zip-Overwrite: true" --data-binary f)" "201"
+check "  not replaced" "$(json "$WORK/body" "(j['replaced'], j['dead_bytes'], j['entries'])")" "(False, 0, 4)"
+fetch rel/ow.zip ow.zip
+check "replaced archive valid" "$(inspect "$WORK/ow.zip" | sed -n 1p)" "None"
+check "  replaced entries last, new contents" "$(python3 -c "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); print([(n, z.read(n)) for n in z.namelist()])" "$WORK/ow.zip")" "[('bin/', b''), ('README', b'neu'), ('bin/tool', b'new tool'), ('fresh.txt', b'f')]"
 
 echo "rights (ZA-01)"
 check "anonymous -> 401" "$(anon -X POST --data-binary x "$BASE/generic/rel/app.zip/anon.txt")" "401"
