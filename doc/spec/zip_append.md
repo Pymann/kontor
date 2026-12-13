@@ -25,15 +25,17 @@ or repacking the entries already in it.
   No such file → `404` `{"code":"not_found"}`.  A plain
   `POST /generic/<archive>.zip` without an entry path → `400`
   `{"code":"bad_entry"}`.
-- **ZA-02** The entry path and the method:
+- **ZA-02** The entry path:
   - `<name>` (required) — percent-decoded (`%C3%9C` → `Ü`; `+` and `&`
     stay as they are, as in any URL path), then the rules of a generic path:
     `/` as the separator, no `..`, no `.`, no empty segment (so no trailing
     `/`), no `\`, at most 65535 bytes → else `400` `{"code":"bad_entry"}`.
-  - `?method=` — `deflate` (default) or `store`.  `deflate` stores the
-    entry uncompressed when deflating does not make it smaller.  Anything
-    else → `400` `{"code":"bad_method"}`.
+  - The request takes no query parameters; every option is a header
+    (ZA-03).
 - **ZA-03** Headers, all optional:
+  - `X-Zip-Method` — `deflate` (default) or `store`, any case.  `deflate`
+    stores the entry uncompressed when deflating does not make it smaller.
+    Anything else → `400` `{"code":"bad_method"}`.
   - `X-Checksum-Sha256` — sha256 of the body (the new entry's content),
     checked as on a `PUT`: mismatch → `400`.
   - `If-Match` — the sha256 the archive must have now (quotes allowed).
@@ -55,7 +57,7 @@ or repacking the entries already in it.
 
   | Status | `code` | When |
   |---|---|---|
-  | `400` | `bad_entry`, `bad_method` | ZA-02 |
+  | `400` | `bad_entry`, `bad_method` | ZA-02, ZA-03 |
   | `404` | `not_found` | no stored `.zip` file in the URL (ZA-01a) |
   | `409` | `entry_exists` | the archive already has an entry `<name>` (also `<name>/` as a directory) |
   | `412` | `changed` | ZA-03 `If-Match` |
@@ -131,13 +133,13 @@ or repacking the entries already in it.
     last, each with its old content, the new one with the body; `sha256`
     and `size` in the answer match the download; the old prefix up to the
     old central directory is unchanged byte for byte;
-  - `method=store` and an incompressible body give a stored entry;
-    `method=deflate` a deflated one; a second append to the result works
+  - `X-Zip-Method: store` and an incompressible body give a stored entry;
+    `X-Zip-Method: deflate` (and no header) a deflated one; a second append to the result works
     (entry count 2 → 3 → 4); a name with UTF-8 characters keeps them;
   - an archive with a stub in front (a self-extracting layout) stays valid;
   - the entry path in the URL: nested (`docs/a/b.txt`), percent-encoded
     UTF-8, `.ZIP` in capitals, a directory named `x.zip/` passed over;
-  - errors of ZA-05: missing and bad entry paths, bad `method`, missing archive,
+  - errors of ZA-05: missing and bad entry paths, bad `X-Zip-Method`, missing archive,
     existing entry, `If-Match` mismatch (and a match succeeds), checksum
     mismatch, a file that is no ZIP, a ZIP64 end record; after each the
     archive's sha256 is unchanged;
