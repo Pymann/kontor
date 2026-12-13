@@ -92,17 +92,17 @@
       - if:
           condition: { gt: [old_method.len, 0] }
           then:
-            - call: [xch.fail, 400, "bad_method", "the method is the X-Entry-Method header now, not ?method="]
+            - call: [xch.fail, 400, "bad_method", "the method is the X-Zip-Method header now, not ?method="]
             - return: []
-      # ZA-03: X-Entry-Method
-      - decl: [method_raw, string, { call: [xch.header, "x-entry-method"] }]
+      # ZA-03: X-Zip-Method
+      - decl: [method_raw, string, { call: [xch.header, "x-zip-method"] }]
       - decl: [method, string, { call: [method_raw.lower] }]
       - set: [method, { call: [method.trim] }]
       - if: { condition: { eq: [method.len, 0] }, then: [{ set: [method, "deflate"] }] }
       - if:
           condition: { and: [{ neq: [method, "deflate"] }, { neq: [method, "store"] }] }
           then:
-            - call: [xch.fail, 400, "bad_method", "X-Entry-Method must be deflate or store"]
+            - call: [xch.fail, 400, "bad_method", "X-Zip-Method must be deflate or store"]
             - return: []
       # ZA-03: X-Entry-Overwrite
       - decl: [ow_raw, string, { call: [xch.header, "x-entry-overwrite"] }]
