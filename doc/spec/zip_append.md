@@ -31,7 +31,8 @@ or repacking the entries already in it.
     `/` as the separator, no `..`, no `.`, no empty segment (so no trailing
     `/`), no `\`, at most 65535 bytes → else `400` `{"code":"bad_entry"}`.
   - The request takes no query parameters; every option is a header
-    (ZA-03).
+    (ZA-03).  A `?method=` (an earlier form) → `400` `{"code":"bad_method"}`,
+    so an old client notices instead of getting the default.
 - **ZA-03** Headers, all optional:
   - `X-Zip-Method` — `deflate` (default) or `store`, any case.  `deflate`
     stores the entry uncompressed when deflating does not make it smaller.
