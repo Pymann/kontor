@@ -80,7 +80,7 @@
             - return: []
       - decl: [who, kontor.auth.Principal, { call: [api.authorize_on, xch, "write", "generic/${rel}"] }]
       - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
-      # ZA-02: the entry path after <archive>.zip/, and the method
+      # ZA-02: the entry path after <archive>.zip/
       - decl: [entry, string, ""]
       - if: { condition: { gt: [rest.len, { +: [rel.len, 1] }] }, then: [{ set: [entry, { call: [kontor.zipapi.decode_path, { call: [rest.substr, { +: [rel.len, 1] }] }] }] }] }
       - if:
@@ -88,12 +88,21 @@
           then:
             - call: [xch.fail, 400, "bad_entry", "invalid entry path after ${rel}/"]
             - return: []
-      - decl: [method, string, { call: [xch.query, "method"] }]
+      - decl: [old_method, string, { call: [xch.query, "method"] }]
+      - if:
+          condition: { gt: [old_method.len, 0] }
+          then:
+            - call: [xch.fail, 400, "bad_method", "the method is the X-Zip-Method header now, not ?method="]
+            - return: []
+      # ZA-03: X-Zip-Method
+      - decl: [method_raw, string, { call: [xch.header, "x-zip-method"] }]
+      - decl: [method, string, { call: [method_raw.lower] }]
+      - set: [method, { call: [method.trim] }]
       - if: { condition: { eq: [method.len, 0] }, then: [{ set: [method, "deflate"] }] }
       - if:
           condition: { and: [{ neq: [method, "deflate"] }, { neq: [method, "store"] }] }
           then:
-            - call: [xch.fail, 400, "bad_method", "method must be deflate or store"]
+            - call: [xch.fail, 400, "bad_method", "X-Zip-Method must be deflate or store"]
             - return: []
       # The archive as it is now, and ZA-03 If-Match
       - decl: [dir, string, "${api.data_dir}/generic/${rel}"]
