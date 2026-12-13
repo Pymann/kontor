@@ -92,27 +92,27 @@
       - if:
           condition: { gt: [old_method.len, 0] }
           then:
-            - call: [xch.fail, 400, "bad_method", "the method is the X-Zip-Method header now, not ?method="]
+            - call: [xch.fail, 400, "bad_method", "the method is the X-Entry-Method header now, not ?method="]
             - return: []
-      # ZA-03: X-Zip-Method
-      - decl: [method_raw, string, { call: [xch.header, "x-zip-method"] }]
+      # ZA-03: X-Entry-Method
+      - decl: [method_raw, string, { call: [xch.header, "x-entry-method"] }]
       - decl: [method, string, { call: [method_raw.lower] }]
       - set: [method, { call: [method.trim] }]
       - if: { condition: { eq: [method.len, 0] }, then: [{ set: [method, "deflate"] }] }
       - if:
           condition: { and: [{ neq: [method, "deflate"] }, { neq: [method, "store"] }] }
           then:
-            - call: [xch.fail, 400, "bad_method", "X-Zip-Method must be deflate or store"]
+            - call: [xch.fail, 400, "bad_method", "X-Entry-Method must be deflate or store"]
             - return: []
-      # ZA-03: X-Zip-Overwrite
-      - decl: [ow_raw, string, { call: [xch.header, "x-zip-overwrite"] }]
+      # ZA-03: X-Entry-Overwrite
+      - decl: [ow_raw, string, { call: [xch.header, "x-entry-overwrite"] }]
       - decl: [overwrite, string, { call: [ow_raw.lower] }]
       - set: [overwrite, { call: [overwrite.trim] }]
       - if: { condition: { eq: [overwrite.len, 0] }, then: [{ set: [overwrite, "false"] }] }
       - if:
           condition: { and: [{ neq: [overwrite, "false"] }, { neq: [overwrite, "true"] }] }
           then:
-            - call: [xch.fail, 400, "bad_overwrite", "X-Zip-Overwrite must be true or false"]
+            - call: [xch.fail, 400, "bad_overwrite", "X-Entry-Overwrite must be true or false"]
             - return: []
       # The archive as it is now, and ZA-03 If-Match
       - decl: [dir, string, "${api.data_dir}/generic/${rel}"]
