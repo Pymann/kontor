@@ -103,6 +103,11 @@
       - [shown_page, i32, -1, { access: public }]
       - [crumb, string, "Artifacts", { access: public }]
       - [tree_scroll, i32, 0, { access: public }]
+      # the scrollbar being dragged, named by its list's left edge (-1 none;
+      # no two lists of a page share it), and where its thumb was gripped
+      - [bar_left, f32, -1.0, { access: public }]
+      - [bar_grip, f32, 0.0, { access: public }]
+      - [pressed, i32, 0, { access: public }]
       # 0 English (the source), 1 German (ui/assets/vocab, aiml spec/44_8)
       - [lang, i32, 0, { access: public }]
       - [bare, ui_style, null, { access: public }]
@@ -838,8 +843,32 @@
               body:
                 - call: [ui.draw_rect, left, top, 8.0, 8.0, color]
 
-          # Scroll offset (rows) of a list: wheel over its rectangle moves it,
-          # clamped so the last row stays at the bottom.
+          # Height of a list's scrollbar thumb: the share of rows in view.
+          - def:
+              name: thumb_h
+              args: [[count, i32], [fits, i32], [tall, f32]]
+              return: f32
+              body:
+                - return: [{ call: [math.max, 24.0, { /: [{ "*": [tall, { cast: [fits, f32] }] }, { cast: [count, f32] }] }] }]
+
+          # The scrollbar of a list, at the right edge of its rectangle; only
+          # when not all rows fit.  Drawn after the rows, `scrolled` handles it.
+          - def:
+              name: scrollbar
+              args: [[pos, i32], [count, i32], [fits, i32], [left, f32], [top, f32], [wide, f32], [tall, f32]]
+              body:
+                - if: { condition: { le: [count, fits] }, then: [{ return: [] }] }
+                - decl: [thumb, f32, { call: [<.thumb_h, count, fits, tall] }]
+                - decl: [share, f32, { /: [{ cast: [pos, f32] }, { cast: [{ -: [count, fits] }, f32] }] }]
+                - decl: [bar_x, f32, { -: [{ +: [left, wide] }, 10.0] }]
+                - decl: [ink, i32, 0x3A4C66FF]
+                - if: { condition: { or: [{ eq: [<.bar_left, left] }, { eq: [{ call: [<.hover, { -: [bar_x, 2.0] }, top, 12.0, tall] }, 1] }] }, then: [{ set: [ink, 0x8796A8FF] }] }
+                - call: [<.fill, bar_x, top, 6.0, tall, 0x1A2433FF]
+                - call: [<.fill, bar_x, { +: [top, { "*": [{ -: [tall, thumb] }, share] }] }, 6.0, thumb, ink]
+
+          # Scroll offset (rows) of a list: the wheel over its rectangle moves
+          # it, and so does its scrollbar (dragged, or clicked beside the
+          # thumb); clamped so the last row stays at the bottom.
           - def:
               name: scrolled
               args: [[current, i32], [count, i32], [fits, i32], [left, f32], [top, f32], [wide, f32], [tall, f32]]
@@ -852,6 +881,27 @@
                       - if: { condition: { lt: [<.wheel, -0.1] }, then: [{ set: [pos, { +: [pos, 2] }] }] }
                       - if: { condition: { gt: [<.wheel, 0.1] }, then: [{ set: [pos, { -: [pos, 2] }] }] }
                 - decl: [most, i32, { -: [count, fits] }]
+                - if:
+                    condition: { gt: [most, 0] }
+                    then:
+                      - decl: [thumb, f32, { call: [<.thumb_h, count, fits, tall] }]
+                      - decl: [way, f32, { call: [math.max, 1.0, { -: [tall, thumb] }] }]
+                      - if:
+                          condition: { eq: [{ call: [<.hover, { -: [{ +: [left, wide] }, 12.0] }, top, 12.0, tall] }, 1] }
+                          then:
+                            # a click on the bar is none on the row below it
+                            - set: [<.released, 0]
+                            - if:
+                                condition: { eq: [<.pressed, 1] }
+                                then:
+                                  - set: [<.bar_left, left]
+                                  - set: [<.bar_grip, { -: [<.mouse_y, { +: [top, { /: [{ "*": [way, { cast: [pos, f32] }] }, { cast: [most, f32] }] }] }] }]
+                                  - if: { condition: { or: [{ lt: [<.bar_grip, 0.0] }, { gt: [<.bar_grip, thumb] }] }, then: [{ set: [<.bar_grip, { /: [thumb, 2.0] }] }] }
+                      - if:
+                          condition: { eq: [<.bar_left, left] }
+                          then:
+                            - decl: [at_y, f32, { call: [math.max, 0.0, { -: [{ -: [<.mouse_y, <.bar_grip] }, top] }] }]
+                            - set: [pos, { cast: [{ +: [{ /: [{ "*": [at_y, { cast: [most, f32] }] }, way] }, 0.5] }, i32] }]
                 - if: { condition: { gt: [pos, most] }, then: [{ set: [pos, most] }] }
                 - if: { condition: { lt: [pos, 0] }, then: [{ set: [pos, 0] }] }
                 - return: [pos]
@@ -1146,6 +1196,7 @@
                           then: [{ call: [<.store.ask, node.action, node.arg] }]
                       - set: [ypos, { +: [ypos, row_h] }]
                       - set: [idx, { +: [idx, 1] }]
+                - call: [<.scrollbar, <.tree_scroll, nodes.len, fits, left, list_top, wide, list_h]
 
           # The open project's versions as leaves, newest first.
           - def:
@@ -1282,6 +1333,7 @@
                 - decl: [list_h, f32, { -: [{ +: [top, tall] }, { +: [ypos, 10.0] }] }]
                 - decl: [count, i32, <.store.versions.len]
                 - decl: [fits, i32, { cast: [{ /: [list_h, row_h] }, i32] }]
+                - decl: [list_top, f32, ypos]
                 - set: [<.ver_scroll, { call: [<.scrolled, <.ver_scroll, count, fits, left, ypos, wide, list_h] }]
                 - decl: [idx, i32, <.ver_scroll]
                 - while:
@@ -1300,6 +1352,7 @@
                       - set: [ypos, { +: [ypos, row_h] }]
                       - call: [<.rule, { +: [left, 14.0] }, ypos, { -: [wide, 28.0] }]
                       - set: [idx, { +: [idx, 1] }]
+                - call: [<.scrollbar, <.ver_scroll, count, fits, left, list_top, wide, list_h]
 
           - def:
               name: generic_list
@@ -1325,6 +1378,7 @@
                 - decl: [count, i32, { +: [dirs, <.store.files.len] }]
                 - decl: [list_h, f32, { -: [{ +: [top, tall] }, { +: [ypos, 10.0] }] }]
                 - decl: [fits, i32, { cast: [{ /: [list_h, row_h] }, i32] }]
+                - decl: [list_top, f32, ypos]
                 - set: [<.gen_scroll, { call: [<.scrolled, <.gen_scroll, count, fits, left, ypos, wide, list_h] }]
                 - if: { condition: { eq: [count, 0] }, then: [{ call: [<.text, { +: [left, 20.0] }, { +: [ypos, 10.0] }, "Empty", 0x8796A8FF] }] }
                 - decl: [idx, i32, <.gen_scroll]
@@ -1354,6 +1408,7 @@
                       - set: [ypos, { +: [ypos, row_h] }]
                       - call: [<.rule, { +: [left, 14.0] }, ypos, { -: [wide, 28.0] }]
                       - set: [idx, { +: [idx, 1] }]
+                - call: [<.scrollbar, <.gen_scroll, count, fits, left, list_top, wide, list_h]
 
           - def:
               name: users_page
@@ -1375,6 +1430,7 @@
                 - decl: [count, i32, <.store.users.len]
                 - decl: [list_h, f32, { -: [{ +: [top, tall] }, { +: [ypos, 10.0] }] }]
                 - decl: [fits, i32, { cast: [{ /: [list_h, row_h] }, i32] }]
+                - decl: [list_top, f32, ypos]
                 - set: [<.user_scroll, { call: [<.scrolled, <.user_scroll, count, fits, left, ypos, list_w, list_h] }]
                 - decl: [idx, i32, <.user_scroll]
                 - while:
@@ -1395,6 +1451,7 @@
                       - set: [ypos, { +: [ypos, row_h] }]
                       - call: [<.rule, { +: [left, 14.0] }, ypos, { -: [list_w, 28.0] }]
                       - set: [idx, { +: [idx, 1] }]
+                - call: [<.scrollbar, <.user_scroll, count, fits, left, list_top, list_w, list_h]
                 # the form
                 - decl: [form_left, f32, { +: [left, { +: [list_w, 12.0] }] }]
                 - call: [<.panel, form_left, top, form_w, tall, "New or changed user"]
@@ -1512,6 +1569,10 @@
                 - set: [<.mouse_y, mouse_y]
                 - set: [<.released, 0]
                 - if: { condition: { call: [input.mouse_released, 0] }, then: [{ set: [<.released, 1] }] }
+                - set: [<.pressed, 0]
+                - if: { condition: { call: [input.mouse_pressed, 0] }, then: [{ set: [<.pressed, 1] }] }
+                # letting a scrollbar go clicks nothing, wherever the mouse is
+                - if: { condition: { and: [{ ge: [<.bar_left, 0.0] }, { eq: [{ call: [input.mouse_button, 0] }, 0] }] }, then: [{ set: [<.bar_left, -1.0] }, { set: [<.released, 0] }] }
                 - decl: [wheel, vec2, { call: [input.mouse_scroll] }]
                 - set: [<.wheel, wheel.y]
                 - call: [engine.update_hover, mouse_x, mouse_y]

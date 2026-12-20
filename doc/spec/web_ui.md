@@ -311,7 +311,8 @@ an aiml program, `ui/kontor_ui.aiml`, drawn with aiml's UI widgets
   project opens into its versions (newest marked), a generic folder into
   its folders and files. A click on a closed row opens
   and picks it; a click on an open project or folder closes it, so a folder's
-  click lists the folder above it. The detail shows a project's install command and its
+  click lists the folder above it. A list with more rows than fit has a
+  scrollbar at its right edge (wheel, dragging, or a click beside the thumb). The detail shows a project's install command and its
   version table, or a generic folder's listing; picking a version in the
   tree or the table marks its row and puts that version into the install
   command. Same layout in cosmos (doc/spec/107 of cosmos), so both tools
