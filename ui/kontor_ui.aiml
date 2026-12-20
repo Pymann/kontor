@@ -1188,6 +1188,8 @@
                           condition: { lt: [sidx, parts.len] }
                           body:
                             - decl: [part, string, { at: [parts, sidx] }]
+                            # a click on an open folder closes it: list the one above
+                            - decl: [above, string, walked]
                             - if: { condition: { gt: [walked.len, 0] }, then: [{ set: [walked, "${walked}/"] }] }
                             - set: [walked, "${walked}${part}"]
                             - decl: [step, TreeNode]
@@ -1196,7 +1198,7 @@
                             - set: [step.open, 1]
                             - set: [step.label, part]
                             - set: [step.action, "browse"]
-                            - set: [step.arg, walked]
+                            - set: [step.arg, above]
                             - if: { condition: { eq: [sidx, { -: [parts.len, 1] }] }, then: [{ set: [step.picked, 1] }] }
                             - call: [nodes.push, step]
                             - set: [depth, { +: [depth, 1] }]

@@ -309,8 +309,9 @@ an aiml program, `ui/kontor_ui.aiml`, drawn with aiml's UI widgets
   the picked node on the right. The tree's roots are the repositories
   (exodus with its project count, generic with its file count); an exodus
   project opens into its versions (newest marked), a generic folder into
-  its folders and files. A triangle opens and closes a node, a click on a
-  row picks it. The detail shows a project's install command and its
+  its folders and files. A click on a closed row opens
+  and picks it; a click on an open project or folder closes it, so a folder's
+  click lists the folder above it. The detail shows a project's install command and its
   version table, or a generic folder's listing; picking a version in the
   tree or the table marks its row and puts that version into the install
   command. Same layout in cosmos (doc/spec/107 of cosmos), so both tools
