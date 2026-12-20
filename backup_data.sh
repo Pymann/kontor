@@ -24,7 +24,7 @@ SERVER_USER="${KONTOR_USER:-ubuntu}"
 SSH_PORT="${KONTOR_SSH_PORT:-22}"
 SSH_KEY="${KONTOR_SSH_KEY:-}"
 REMOTE_DIR="${KONTOR_REMOTE_DIR:-}"      # empty = /home/<user>/kontor
-SERVICE="${KONTOR_SERVICE:-kontor}"
+SERVICE="${KONTOR_SERVICE:-kontor-server}"
 
 # Deliberately OUTSIDE the repo: a copy of the repository does not belong in
 # the working tree (and tls/ is git-ignored, data/ copies would not be).

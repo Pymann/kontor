@@ -9,8 +9,8 @@ Set up in the night of 2026-11-24/25.
 |---|---|
 | Address | `https://151.80.143.81:8443` — **IP, no domain** (the certificate carries `IP:151.80.143.81`, plus `DNS:kontor.datacreatures.net` as a precaution) |
 | Server | the same as 9rooms (OVH, Ubuntu 26.04, 2 vCPU, 3.7 GB RAM, 38 GB disk) |
-| Directory | `/home/ubuntu/kontor` — program, `lib/`, `tls/`, `data/`, `logs/` |
-| Service | systemd unit `kontor` (`User=ubuntu`, `Restart=on-failure`) |
+| Directory | `/home/ubuntu/kontor` — `venv/` (program and libraries), `kontor.env`, `tls/`, `data/`, `logs/` |
+| Service | systemd unit `kontor-server`, written by `aiml venv service install kontor --lan` since 2026-12-20 |
 | Log | `/home/ubuntu/kontor/logs/kontor.log` |
 | Data | `/home/ubuntu/kontor/data` — `cas/`, `exodus/`, `oci/`, `auth/`, `hooks/` |
 
@@ -48,14 +48,21 @@ so `df -h` is one of the things to look at now and then.
 
 ## Routine tasks
 
+Since 2026-12-20 the server runs from the venv `~/kontor/venv` (README, "On a
+server"); `deploy.sh` sets up the older unit `kontor` and refuses to deliver while
+`kontor-server` holds the port.  The program of 2026-12-07 (`~/kontor/kontor`,
+`~/kontor/lib/`, unit `kontor`, disabled) is kept for a rollback:
+
+```bash
+sudo systemctl disable --now kontor-server && sudo systemctl enable --now kontor
+```
+
 ```bash
 ./deploy.sh --verify     # check from here (health, /v2/, plain text refused)
-./deploy.sh              # deliver again (data/ stays, certificates stay)
-./deploy.sh --remove     # stop the service and remove the unit; data/ stays
 
 ssh ubuntu@151.80.143.81 'tail -f ~/kontor/logs/kontor.log'
-ssh ubuntu@151.80.143.81 'sudo systemctl status kontor'
-ssh ubuntu@151.80.143.81 'sudo systemctl restart kontor'
+ssh ubuntu@151.80.143.81 'sudo systemctl status kontor-server'
+ssh ubuntu@151.80.143.81 'sudo systemctl restart kontor-server'
 ```
 
 ## When something does not work
