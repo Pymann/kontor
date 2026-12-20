@@ -30,8 +30,9 @@ rm -rf "$OUT"; mkdir -p "$OUT"
 # assets/ (the UI font) is registered by stem at compile time (aiml
 # spec/44_7) and preloaded into the bundle, where gl.font finds it.
 "$AIML" main.aiml --target wasm32 --emit-main --asset-roots=assets -o "$BUILD/kontor-ui.ll"
-# The imports (kontor_ui.aiml, ui_api.aiml, ../lib/text.aiml) come out as .ll files of
-# their own next to the main one; all of them go into the link.
+# The imports (kontor_ui.aiml, ui_api.aiml, ui_draw.aiml, ui_images.aiml,
+# ../lib/text.aiml) come out as .ll files of their own
+# next to the main one; all of them go into the link.
 "$EMXX" "$BUILD"/*.ll -o "$OUT/kontor-ui.js" \
     -L"$WASM_LIB" -laiml_wasm -fexceptions -O2 \
     -sASYNCIFY=1 -sASYNCIFY_STACK_SIZE=1048576 -sSTACK_SIZE=8388608 \

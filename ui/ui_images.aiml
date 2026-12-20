@@ -1,0 +1,167 @@
+# The container images (OCI repositories, web_ui.md FW-87) as the web UI shows
+# them: which there are, the open one's tags and what the picked tag consists
+# of.  Parses the answers `store` fetched; talks to no one and draws nothing.
+
+- import: "../lib/text.aiml"
+- import: "ui_api.aiml"
+
+# 1 for a tag that is a git commit (40 hex digits), as CI pushes one per build.
+- def:
+    name: ui_is_commit
+    args: [[tag, string]]
+    return: i32
+    body:
+      - if: { condition: { neq: [tag.len, 40] }, then: [{ return: [0] }] }
+      - decl: [digits, string, "0123456789abcdef"]
+      - decl: [idx, i32, 0]
+      - while:
+          condition: { lt: [idx, 40] }
+          body:
+            - decl: [letter, string, { call: [tag.substr, idx, 1] }]
+            - if: { condition: { lt: [{ call: [digits.index_of, letter] }, 0] }, then: [{ return: [0] }] }
+            - set: [idx, { +: [idx, 1] }]
+      - return: [1]
+
+# 1 when `left` is listed before `right`: names before commits, versions
+# newest first, commits as they come.
+- def:
+    name: ui_tag_before
+    args: [[left, string], [right, string]]
+    return: i32
+    body:
+      - decl: [lhash, i32, { call: [ui_is_commit, left] }]
+      - decl: [rhash, i32, { call: [ui_is_commit, right] }]
+      - if: { condition: { lt: [lhash, rhash] }, then: [{ return: [1] }] }
+      - if: { condition: { or: [{ eq: [lhash, 1] }, { eq: [rhash, 1] }] }, then: [{ return: [0] }] }
+      - if: { condition: { gt: [{ call: [kontor.text.version_cmp, left, right] }, 0] }, then: [{ return: [1] }] }
+      - return: [0]
+
+- class:
+    name: UiImages
+    members:
+      # kontor's address as clients reach it, for the download command
+      - [public_url, string, "", { access: public }]
+      - [repos, list<string>, [], { access: public }]
+      - [counts, list<string>, [], { access: public }]
+      # the tree's "images" node
+      - [open, i32, 0, { access: public }]
+      # the open repository, its tags, the picked tag and its parts
+      # ("<title>   <size>")
+      - [repo, string, "", { access: public }]
+      - [tags, list<string>, [], { access: public }]
+      - [tag, string, "", { access: public }]
+      - [parts, list<string>, [], { access: public }]
+      - [total, string, "", { access: public }]
+    methods:
+      # From the catalog's root node.
+      - def:
+          name: take_catalog
+          args: [[root, ptr<yaml_node>]]
+          body:
+            - call: [<.repos.clear]
+            - call: [<.counts.clear]
+            - set: [<.public_url, { call: [yaml.scalar, { call: [yaml.get, { call: [yaml.get, root, "kontor"] }, "public_url"] }] }]
+            - decl: [seq, ref<yaml_node>, { call: [yaml.get, root, "oci"] }]
+            - decl: [count, i32, { call: [yaml.len, seq] }]
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, count] }
+                body:
+                  - decl: [item, ref<yaml_node>, { call: [yaml.item, seq, idx] }]
+                  - call: [<.repos.push, { call: [yaml.scalar, { call: [yaml.get, item, "repository"] }] }]
+                  - call: [<.counts.push, { call: [yaml.scalar, { call: [yaml.get, item, "tags"] }] }]
+                  - set: [idx, { +: [idx, 1] }]
+
+      - def:
+          name: show
+          args: [[name, string]]
+          body:
+            - set: [<.repo, name]
+            - call: [<.tags.clear]
+            - call: [<.pick, ""]
+
+      - def:
+          name: pick
+          args: [[name, string]]
+          body:
+            - set: [<.tag, name]
+            - set: [<.total, ""]
+            - call: [<.parts.clear]
+
+      # GET /v2/<repo>/tags/list, put in the order of ui_tag_before.
+      - def:
+          name: take_tags
+          args: [[text, string]]
+          body:
+            - call: [<.tags.clear]
+            - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse, text] }]
+            - decl: [seq, ref<yaml_node>, { call: [yaml.get, { call: [yaml.root, doc] }, "tags"] }]
+            - decl: [count, i32, { call: [yaml.len, seq] }]
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, count] }
+                body:
+                  - decl: [name, string, { call: [yaml.scalar, { call: [yaml.item, seq, idx] }] }]
+                  # its place: above the first tag it goes before
+                  - decl: [pos, i32, <.tags.len]
+                  - decl: [moving, i32, 1]
+                  - while:
+                      condition: { and: [{ gt: [pos, 0] }, { eq: [moving, 1] }] }
+                      body:
+                        - decl: [prev, string, { at: [<.tags, { -: [pos, 1] }] }]
+                        - set: [moving, { call: [ui_tag_before, name, prev] }]
+                        - if: { condition: { eq: [moving, 1] }, then: [{ set: [pos, { -: [pos, 1] }] }] }
+                  - call: [<.tags.insert, pos, name]
+                  - set: [idx, { +: [idx, 1] }]
+            - call: [yaml.free, doc]
+
+      # GET /v2/<repo>/manifests/<tag>: the layers with title and size, or
+      # for an image of several platforms those platforms.
+      - def:
+          name: take_manifest
+          args: [[text, string]]
+          body:
+            - decl: [doc, ptr<yaml_doc>, { call: [yaml.parse, text] }]
+            - decl: [root, ptr<yaml_node>, { call: [yaml.root, doc] }]
+            - decl: [seq, ref<yaml_node>, { call: [yaml.get, root, "layers"] }]
+            - decl: [count, i32, { call: [yaml.len, seq] }]
+            - decl: [sum, i64, 0]
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, count] }
+                body:
+                  - decl: [layer, ref<yaml_node>, { call: [yaml.item, seq, idx] }]
+                  - decl: [title, string, { call: [yaml.scalar, { call: [yaml.get, { call: [yaml.get, layer, "annotations"] }, "org.opencontainers.image.title"] }] }]
+                  - if:
+                      condition: { eq: [title.len, 0] }
+                      then:
+                        - decl: [digest, string, { call: [yaml.scalar, { call: [yaml.get, layer, "digest"] }] }]
+                        - set: [title, { call: [digest.substr, 0, 19] }]
+                  - decl: [size_text, string, { call: [yaml.scalar, { call: [yaml.get, layer, "size"] }] }]
+                  - decl: [size, i64, size_text]
+                  - set: [sum, { +: [sum, size] }]
+                  - call: [<.parts.push, "${title}   ${{ call: [ui_bytes, size] }}"]
+                  - set: [idx, { +: [idx, 1] }]
+            - if: { condition: { gt: [count, 0] }, then: [{ set: [<.total, { call: [ui_bytes, sum] }] }] }
+            - decl: [plats, ref<yaml_node>, { call: [yaml.get, root, "manifests"] }]
+            - set: [count, { call: [yaml.len, plats] }]
+            - set: [idx, 0]
+            - while:
+                condition: { lt: [idx, count] }
+                body:
+                  - decl: [plat, ref<yaml_node>, { call: [yaml.get, { call: [yaml.item, plats, idx] }, "platform"] }]
+                  - decl: [system, string, { call: [yaml.scalar, { call: [yaml.get, plat, "os"] }] }]
+                  - decl: [arch, string, { call: [yaml.scalar, { call: [yaml.get, plat, "architecture"] }] }]
+                  - call: [<.parts.push, "${system}/${arch}"]
+                  - set: [idx, { +: [idx, 1] }]
+            - call: [yaml.free, doc]
+
+      # What to type to get the picked tag (else the first one listed).
+      - def:
+          name: command
+          return: string
+          body:
+            - decl: [name, string, <.tag]
+            - if: { condition: { and: [{ eq: [name.len, 0] }, { gt: [<.tags.len, 0] }] }, then: [{ set: [name, { at: [<.tags, 0] }] }] }
+            - if: { condition: { eq: [name.len, 0] }, then: [{ return: [""] }] }
+            - return: ["ufo image pull ${<.repo}:${name} <dir> --registry ${<.public_url}"]

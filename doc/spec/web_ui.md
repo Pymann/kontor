@@ -307,9 +307,12 @@ an aiml program, `ui/kontor_ui.aiml`, drawn with aiml's UI widgets
   "Administration / Users"). The Artifacts page keeps the four key figures
   on top; below, a repository tree on the left (320 px) and the detail of
   the picked node on the right. The tree's roots are the repositories
-  (exodus with its project count, generic with its file count); an exodus
+  (exodus with its project count, generic with its file count, images with
+  the container image repositories and their tag counts); an exodus
   project opens into its versions (newest marked), a generic folder into
-  its folders and files. A click on a closed row opens
+  its folders and files, an image repository into its tags (versions first,
+  newest on top, then commits); a picked tag's detail shows the command that
+  fetches it and its layers with their sizes. A click on a closed row opens
   and picks it; a click on an open project or folder closes it, so a folder's
   click lists the folder above it. A list with more rows than fit has a
   scrollbar at its right edge (wheel, dragging, or a click beside the thumb). The detail shows a project's install command and its

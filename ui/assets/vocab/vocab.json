@@ -398,5 +398,41 @@
  "none": [
   "none",
   "keine"
+ ],
+ "Images": [
+  "Images",
+  "Images"
+ ],
+ "Artifacts / images": [
+  "Artifacts / images",
+  "Artefakte / images"
+ ],
+ "Artifacts / images / {1}": [
+  "Artifacts / images / {1}",
+  "Artefakte / images / {1}"
+ ],
+ "container image (OCI)": [
+  "container image (OCI)",
+  "Container-Image (OCI)"
+ ],
+ "Pick an image on the left to see its tags.": [
+  "Pick an image on the left to see its tags.",
+  "Links ein Image wählen, um seine Tags zu sehen."
+ ],
+ "DOWNLOAD": [
+  "DOWNLOAD",
+  "HERUNTERLADEN"
+ ],
+ "CONTENTS": [
+  "CONTENTS",
+  "INHALT"
+ ],
+ "TAG": [
+  "TAG",
+  "TAG"
+ ],
+ "Download command copied": [
+  "Download command copied",
+  "Befehl zum Herunterladen kopiert"
  ]
 }

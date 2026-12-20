@@ -8,6 +8,8 @@
 # kontor without a browser (FW-102).
 
 - import: "ui_api.aiml"
+- import: "ui_draw.aiml"
+- import: "ui_images.aiml"
 
 
 # ── what the UI shows ─────────────────────────────────────────────────────
@@ -30,6 +32,7 @@
       - [versions, list<string>, [], { access: public }]
       - [install, string, "", { access: public }]
       - [prefix, string, "", { access: public }]
+      # what the detail shows: 0 an exodus project, 1 generic, 2 an image
       - [browsing, i32, 0, { access: public }]
       # the repository tree (JFrog-style browser, web_ui.md FW-87): which
       # repositories are open and which version row is picked
@@ -78,51 +81,18 @@
           body:
             - return: [{ call: [<.rights.contains, ",${right},"] }]
 
-# ── drawing state (which widget had focus etc. lives in aiml's ui) ────────
-
-- class:
-    name: UiView
-    members:
-      - [win, window_handle, null, { access: public }]
-      - [width, i32, 1280, { access: public }]
-      - [height, i32, 800, { access: public }]
-      - [width_f, f32, 1280.0, { access: public }]
-      - [height_f, f32, 800.0, { access: public }]
-      # this frame's pointer: position, button released, wheel
-      - [mouse_x, f32, 0.0, { access: public }]
-      - [mouse_y, f32, 0.0, { access: public }]
-      - [released, i32, 0, { access: public }]
-      - [wheel, f32, 0.0, { access: public }]
-      # first visible row of each list
-      - [proj_scroll, i32, 0, { access: public }]
-      - [ver_scroll, i32, 0, { access: public }]
-      - [gen_scroll, i32, 0, { access: public }]
-      - [user_scroll, i32, 0, { access: public }]
-      # text field generation (field) and the page it was made for
-      - [form_gen, i32, 0, { access: public }]
-      - [shown_page, i32, -1, { access: public }]
-      - [crumb, string, "Artifacts", { access: public }]
-      - [tree_scroll, i32, 0, { access: public }]
-      # the scrollbar being dragged, named by its list's left edge (-1 none;
-      # no two lists of a page share it), and where its thumb was gripped
-      - [bar_left, f32, -1.0, { access: public }]
-      - [bar_grip, f32, 0.0, { access: public }]
-      - [pressed, i32, 0, { access: public }]
-      # 0 English (the source), 1 German (ui/assets/vocab, aiml spec/44_8)
-      - [lang, i32, 0, { access: public }]
-      - [bare, ui_style, null, { access: public }]
-      - [input_style, ui_label_style, null, { access: public }]
-      - [big_style, ui_label_style, null, { access: public }]
-
 - classgroup:
     name: KontorUi
     instances:
       - class: UiApi
         instance: api
 
+      - class: UiImages
+        instance: images
+
       - class: UiStore
         instance: store
-        sees: [api]
+        sees: [api, images]
         methods:
           # A 401 anywhere ends the session (FW-23).
           - def:
@@ -248,6 +218,7 @@
                       - decl: [name, string, { call: [yaml.scalar, { call: [yaml.get, item, "name"] }] }]
                       - call: [<.projects.push, name]
                       - set: [idx, { +: [idx, 1] }]
+                - call: [<.images.take_catalog, root]
                 - call: [yaml.free, doc]
 
           # GET /api/v1/transfers → the header's summary and one line per
@@ -347,6 +318,29 @@
                     then:
                       - set: [<.gen_open, { -: [1, <.gen_open] }]
                       - if: { condition: { eq: [<.gen_open, 1] }, then: [{ call: [<.browse, ""] }] }
+                - if: { condition: { eq: [repo, "images"] }, then: [{ set: [<.images.open, { -: [1, <.images.open] }] }] }
+
+          # The tags of one image repository, over the registry API.
+          - def:
+              name: open_image
+              args: [[name, string]]
+              body:
+                - set: [<.browsing, 2]
+                - call: [<.images.show, name]
+                - decl: [text, string, { call: [<.api.call, "GET", "/v2/${name}/tags/list", ""] }]
+                - if: { condition: { eq: [{ call: [<.answered, "Images"] }, 0] }, then: [{ return: [] }] }
+                - call: [<.images.take_tags, text]
+
+          # What one tag of the open repository consists of.
+          - def:
+              name: pick_tag
+              args: [[tag, string]]
+              body:
+                - set: [<.browsing, 2]
+                - call: [<.images.pick, tag]
+                - decl: [text, string, { call: [<.api.call, "GET", "/v2/${<.images.repo}/manifests/${tag}", ""] }]
+                - if: { condition: { eq: [{ call: [<.answered, "Images"] }, 0] }, then: [{ return: [] }] }
+                - call: [<.images.take_manifest, text]
 
           # One directory of generic files (listing.md FL-01).
           - def:
@@ -628,6 +622,9 @@
                 - if: { condition: { eq: [what, "browse_up"] }, then: [{ call: [<.browse_up] }] }
                 - if: { condition: { eq: [what, "toggle_repo"] }, then: [{ call: [<.toggle_repo, arg] }] }
                 - if: { condition: { eq: [what, "close_project"] }, then: [{ set: [<.project, ""] }, { set: [<.ver_pick, -1] }] }
+                - if: { condition: { eq: [what, "open_image"] }, then: [{ call: [<.open_image, arg] }] }
+                - if: { condition: { eq: [what, "close_image"] }, then: [{ call: [<.images.show, ""] }] }
+                - if: { condition: { eq: [what, "pick_tag"] }, then: [{ call: [<.pick_tag, arg] }] }
                 - if: { condition: { eq: [what, "pick_version"] }, then: [{ decl: [picked, i32, arg] }, { set: [<.ver_pick, picked] }, { set: [<.browsing, 0] }] }
                 - if: { condition: { eq: [what, "save_user"] }, then: [{ set: [done, { call: [<.save_user] }] }] }
                 - if: { condition: { eq: [what, "delete_user"] }, then: [{ set: [done, { call: [<.delete_user, arg] }] }] }
@@ -654,23 +651,12 @@
                 - if: { condition: { eq: [target, 2] }, then: [{ call: [<.load_retention] }] }
                 - if: { condition: { eq: [target, 3] }, then: [{ call: [<.load_settings] }] }
 
-      # The view draws with ui.draw_* at window pixels and tests its own
-      # clicks (ui_hit).  aiml's grid widgets place every widget at the full
-      # width of its cell and `ui.same_line` puts the next one on top of the
-      # previous (aiml 1.0.2.8), so a row of buttons cannot be laid out with
-      # them; only the text fields are aiml widgets, each in a grid cell of
-      # its own (place_begin).  Colours are the ones cosmos uses.
+      # The view; its primitives are in ui_draw.aiml.
       - class: UiView
         instance: view
-        sees: [store]
+        sees: [store, images]
         methods:
-          # ── primitives ──────────────────────────────────────────────────
-          - def:
-              name: fill
-              args: [[left, f32], [top, f32], [wide, f32], [tall, f32], [color, i32]]
-              body:
-                - call: [ui.draw_rect, left, top, wide, tall, color]
-
+          # ── primitives with many arguments (the others: ui_draw.aiml) ──
           # A rectangle with a 1 px border.
           - def:
               name: box
@@ -678,45 +664,6 @@
               body:
                 - call: [ui.draw_rect, left, top, wide, tall, edge]
                 - call: [ui.draw_rect, { +: [left, 1.0] }, { +: [top, 1.0] }, { -: [wide, 2.0] }, { -: [tall, 2.0] }, color]
-
-          - def:
-              name: text
-              args: [[left, f32], [top, f32], [line, string], [color, i32]]
-              body:
-                - call: [ui.draw_text, left, top, { call: [vocab.lookup, line] }, color]
-
-          - def:
-              name: text_big
-              args: [[left, f32], [top, f32], [line, string], [color, i32]]
-              body:
-                - if:
-                    condition: { neq: [<.big_style, null] }
-                    then:
-                      - call: [ui.draw_text, left, top, { call: [vocab.lookup, line] }, color, <.big_style]
-                    else:
-                      - call: [ui.draw_text, left, top, { call: [vocab.lookup, line] }, color]
-
-          # `line` cut to `wide` pixels, with "..." when it had to be cut.
-          - def:
-              name: fit
-              args: [[line, string], [wide, f32]]
-              return: string
-              body:
-                - if: { condition: { le: [{ call: [ui.measure_text, line] }, wide] }, then: [{ return: [line] }] }
-                - decl: [keep, i32, line.len]
-                - decl: [cut, string, line]
-                - while:
-                    condition: { and: [{ gt: [keep, 0] }, { gt: [{ call: [ui.measure_text, "${cut}..."] }, wide] }] }
-                    body:
-                      - set: [keep, { -: [keep, 1] }]
-                      - set: [cut, { call: [line.substr, 0, keep] }]
-                - return: ["${cut}..."]
-
-          - def:
-              name: text_fit
-              args: [[left, f32], [top, f32], [wide, f32], [line, string], [color, i32]]
-              body:
-                - call: [ui.draw_text, left, top, { call: [<.fit, { call: [vocab.lookup, line] }, wide] }, color]
 
           # Text vertically centred in a row of height `tall` starting at `top`.
           - def:
@@ -726,25 +673,6 @@
                 - decl: [line_h, f32, { call: [ui.text_height] }]
                 - decl: [ypos, f32, { +: [top, { /: [{ -: [tall, line_h] }, 2.0] }] }]
                 - call: [<.text_fit, left, ypos, wide, line, color]
-
-          - def:
-              name: hover
-              args: [[left, f32], [top, f32], [wide, f32], [tall, f32]]
-              return: i32
-              body:
-                - if:
-                    condition: { and: [{ and: [{ ge: [<.mouse_x, left] }, { lt: [<.mouse_x, { +: [left, wide] }] }] }, { and: [{ ge: [<.mouse_y, top] }, { lt: [<.mouse_y, { +: [top, tall] }] }] }] }
-                    then: [{ return: [1] }]
-                - return: [0]
-
-          # 1 when the mouse button came up over the rectangle this frame.
-          - def:
-              name: hit
-              args: [[left, f32], [top, f32], [wide, f32], [tall, f32]]
-              return: i32
-              body:
-                - if: { condition: { eq: [<.released, 0] }, then: [{ return: [0] }] }
-                - return: [{ call: [<.hover, left, top, wide, tall] }]
 
           # A button; kind 0 plain, 1 primary (green), 2 danger (red).
           - def:
@@ -766,14 +694,6 @@
                 - call: [ui.draw_text, { +: [left, { /: [{ -: [wide, label_w] }, 2.0] }] }, { +: [top, { /: [{ -: [tall, line_h] }, 2.0] }] }, shown, ink]
                 - return: [{ call: [<.hit, left, top, wide, tall] }]
 
-          # Width a button needs for `label`.
-          - def:
-              name: button_w
-              args: [[label, string]]
-              return: f32
-              body:
-                - return: [{ +: [{ call: [ui.measure_text, { call: [vocab.lookup, label] }] }, 28.0] }]
-
           # A panel: background, border, and a small upper-case caption.
           - def:
               name: panel
@@ -785,35 +705,6 @@
                     then:
                       - decl: [cap_t, string, { call: [vocab.lookup, caption] }]
                       - call: [<.text, { +: [left, 14.0] }, { +: [top, 12.0] }, { call: [cap_t.upper] }, 0x8796A8FF]
-
-          # A table header line (column captions in dim text, a rule below).
-          - def:
-              name: rule
-              args: [[left, f32], [top, f32], [wide, f32]]
-              body:
-                - call: [<.fill, left, top, wide, 1.0, 0x1E2938FF]
-
-          # A grid cell exactly over the rectangle, for one aiml text widget.
-          # Its own background is switched off (the cell would paint one).
-          - def:
-              name: place_begin
-              args: [[left, f32], [top, f32], [wide, f32], [tall, f32]]
-              body:
-                - decl: [win_w, f32, <.width_f]
-                - decl: [win_h, f32, <.height_f]
-                - decl: [cols, buffer<f32>, [{ /: [{ call: [math.max, left, 1.0] }, win_w] }, { /: [wide, win_w] }, 1.0]]
-                - decl: [rows, buffer<f32>, [{ /: [{ call: [math.max, top, 1.0] }, win_h] }, { /: [tall, win_h] }, 1.0]]
-                - call: [ui.set_gap, 0.0, 0.0]
-                - call: [ui.begin_grid, cols, rows]
-                - call: [ui.push_style, <.bare]
-                - call: [ui.begin_cell, 1, 1, 1, 1]
-                - call: [ui.pop_style]
-
-          - def:
-              name: place_end
-              body:
-                - call: [ui.end_cell]
-                - call: [ui.end_grid]
 
           # A labelled text field at (left, top); returns the new text.  The
           # widget id carries <.form_gen: aiml keeps a field's text by id and
@@ -835,21 +726,6 @@
                       - set: [out, { call: [ui.text_input, "${key}##${<.form_gen}", value, <.input_style] }]
                 - call: [<.place_end]
                 - return: [out]
-
-          # A coloured dot (status, like cosmos' run list).
-          - def:
-              name: dot
-              args: [[left, f32], [top, f32], [color, i32]]
-              body:
-                - call: [ui.draw_rect, left, top, 8.0, 8.0, color]
-
-          # Height of a list's scrollbar thumb: the share of rows in view.
-          - def:
-              name: thumb_h
-              args: [[count, i32], [fits, i32], [tall, f32]]
-              return: f32
-              body:
-                - return: [{ call: [math.max, 24.0, { /: [{ "*": [tall, { cast: [fits, f32] }] }, { cast: [count, f32] }] }] }]
 
           # The scrollbar of a list, at the right edge of its rectangle; only
           # when not all rows fit.  Drawn after the rows, `scrolled` handles it.
@@ -986,8 +862,12 @@
                     then:
                       - set: [<.crumb, "Artifacts / generic"]
                       - if: { condition: { gt: [<.store.prefix.len, 0] }, then: [{ set: [<.crumb, { call: [ui_fmt, "Artifacts / generic / {1}", <.store.prefix, ""] }] }] }
-                    else:
-                      - if: { condition: { gt: [<.store.project.len, 0] }, then: [{ set: [<.crumb, { call: [ui_fmt, "Artifacts / exodus / {1}", <.store.project, ""] }] }] }
+                - if:
+                    condition: { eq: [<.store.browsing, 2] }
+                    then:
+                      - set: [<.crumb, "Artifacts / images"]
+                      - if: { condition: { gt: [<.images.repo.len, 0] }, then: [{ set: [<.crumb, { call: [ui_fmt, "Artifacts / images / {1}", <.images.repo, ""] }] }] }
+                - if: { condition: { and: [{ eq: [<.store.browsing, 0] }, { gt: [<.store.project.len, 0] }] }, then: [{ set: [<.crumb, { call: [ui_fmt, "Artifacts / exodus / {1}", <.store.project, ""] }] }] }
 
           - def:
               name: footer
@@ -1081,26 +961,8 @@
                     condition: { eq: [<.store.browsing, 1] }
                     then:
                       - call: [<.generic_list, det_left, body_top, det_w, body_h]
-                    else:
-                      - call: [<.project_detail, det_left, body_top, det_w, body_h]
-
-          # A small triangle drawn from 1 px rectangles: pointing down when
-          # open, right when closed (the font has no ▸/▾).
-          - def:
-              name: arrow
-              args: [[left, f32], [top, f32], [open, i32], [color, i32]]
-              body:
-                - decl: [step, i32, 0]
-                - while:
-                    condition: { lt: [step, 5] }
-                    body:
-                      - decl: [off, f32, { cast: [step, f32] }]
-                      - decl: [span, f32, { -: [9.0, { "*": [off, 2.0] }] }]
-                      - if:
-                          condition: { eq: [open, 1] }
-                          then: [{ call: [<.fill, { +: [left, off] }, { +: [top, { +: [off, 2.0] }] }, span, 1.0, color] }]
-                          else: [{ call: [<.fill, { +: [left, { +: [off, 2.0] }] }, { +: [top, off] }, 1.0, span, color] }]
-                      - set: [step, { +: [step, 1] }]
+                - if: { condition: { eq: [<.store.browsing, 2] }, then: [{ call: [<.image_detail, det_left, body_top, det_w, body_h] }] }
+                - if: { condition: { eq: [<.store.browsing, 0] }, then: [{ call: [<.project_detail, det_left, body_top, det_w, body_h] }] }
 
           # One row of the tree.  kind: 0 repository, 1 project, 2 version,
           # 3 folder, 4 file.  open: -1 leaf, 0 closed, 1 open.  Returns 1
@@ -1179,6 +1041,7 @@
                 - if: { condition: { and: [{ eq: [<.store.browsing, 1] }, { eq: [<.store.prefix.len, 0] }] }, then: [{ set: [gen.picked, 1] }] }
                 - call: [nodes.push, gen]
                 - if: { condition: { eq: [<.store.gen_open, 1] }, then: [{ call: [<.generic_nodes, nodes] }] }
+                - call: [<.image_nodes, nodes]
                 # draw the window of rows that fits
                 - decl: [row_h, f32, 28.0]
                 - decl: [list_top, f32, { +: [top, 36.0] }]
@@ -1286,6 +1149,133 @@
                       - set: [leaf.label, fname]
                       - call: [nodes.push, leaf]
                       - set: [fidx, { +: [fidx, 1] }]
+
+          # images: the container image repositories, the open one with its
+          # tags as leaves.
+          - def:
+              name: image_nodes
+              static_off: ["str_cmp"]
+              args: [[nodes, list<TreeNode>]]
+              body:
+                - decl: [top, TreeNode]
+                - set: [top.label, "images"]
+                - set: [top.note, "${<.images.repos.len}"]
+                - set: [top.open, <.images.open]
+                - set: [top.action, "toggle_repo"]
+                - set: [top.arg, "images"]
+                - call: [nodes.push, top]
+                - if: { condition: { eq: [<.images.open, 0] }, then: [{ return: [] }] }
+                - decl: [ridx, i32, 0]
+                - while:
+                    condition: { lt: [ridx, <.images.repos.len] }
+                    body:
+                      - decl: [name, string, { at: [<.images.repos, ridx] }]
+                      - decl: [row, TreeNode]
+                      - set: [row.depth, 1]
+                      - set: [row.kind, 1]
+                      - set: [row.label, name]
+                      - set: [row.note, { at: [<.images.counts, ridx] }]
+                      - set: [row.action, "open_image"]
+                      - set: [row.arg, name]
+                      - if: { condition: { eq: [name, <.images.repo] }, then: [{ set: [row.open, 1] }, { set: [row.action, "close_image"] }] }
+                      - if: { condition: { and: [{ eq: [row.open, 1] }, { eq: [<.store.browsing, 2] }, { eq: [<.images.tag.len, 0] }] }, then: [{ set: [row.picked, 1] }] }
+                      - call: [nodes.push, row]
+                      - if: { condition: { eq: [row.open, 1] }, then: [{ call: [<.tag_nodes, nodes] }] }
+                      - set: [ridx, { +: [ridx, 1] }]
+
+          - def:
+              name: tag_nodes
+              static_off: ["str_cmp"]
+              args: [[nodes, list<TreeNode>]]
+              body:
+                - decl: [tidx, i32, 0]
+                - while:
+                    condition: { lt: [tidx, <.images.tags.len] }
+                    body:
+                      - decl: [tag, string, { at: [<.images.tags, tidx] }]
+                      - decl: [leaf, TreeNode]
+                      - set: [leaf.depth, 2]
+                      - set: [leaf.kind, 2]
+                      - set: [leaf.open, -1]
+                      - set: [leaf.label, tag]
+                      - set: [leaf.action, "pick_tag"]
+                      - set: [leaf.arg, tag]
+                      - if: { condition: { and: [{ eq: [<.store.browsing, 2] }, { eq: [tag, <.images.tag] }] }, then: [{ set: [leaf.picked, 1] }] }
+                      - call: [nodes.push, leaf]
+                      - set: [tidx, { +: [tidx, 1] }]
+
+          # An image repository: the command that fetches it, what the picked
+          # tag consists of, and all its tags.
+          - def:
+              name: image_detail
+              static_off: ["str_cmp"]
+              args: [[left, f32], [top, f32], [wide, f32], [tall, f32]]
+              body:
+                - call: [<.panel, left, top, wide, tall, ""]
+                - if:
+                    condition: { eq: [<.images.repo.len, 0] }
+                    then:
+                      - call: [<.text, { +: [left, 20.0] }, { +: [top, 20.0] }, "Pick an image on the left to see its tags.", 0x8796A8FF]
+                      - return: []
+                - decl: [title, string, <.images.repo]
+                - if: { condition: { gt: [<.images.tag.len, 0] }, then: [{ set: [title, "${<.images.repo}:${<.images.tag}"] }] }
+                - call: [<.text_big, { +: [left, 20.0] }, { +: [top, 16.0] }, { call: [<.fit, title, { -: [wide, 40.0] }] }, 0xE8C060FF]
+                - call: [<.text, { +: [left, 20.0] }, { +: [top, 46.0] }, "container image (OCI)", 0x8796A8FF]
+                - decl: [ypos, f32, { +: [top, 76.0] }]
+                - decl: [cmd, string, { call: [<.images.command] }]
+                - if:
+                    condition: { gt: [cmd.len, 0] }
+                    then:
+                      - call: [<.text, { +: [left, 20.0] }, ypos, "DOWNLOAD", 0x8796A8FF]
+                      - set: [ypos, { +: [ypos, 22.0] }]
+                      - decl: [copy_w, f32, { call: [<.button_w, "Copy"] }]
+                      - decl: [cmd_w, f32, { -: [wide, { +: [52.0, copy_w] }] }]
+                      - call: [<.box, { +: [left, 20.0] }, ypos, cmd_w, 34.0, 0x0A0D14FF, 0x243043FF]
+                      - call: [<.row_text, { +: [left, 32.0] }, ypos, 34.0, { -: [cmd_w, 24.0] }, cmd, 0x8FC7FFFF]
+                      - if: { condition: { eq: [{ call: [<.button, { +: [left, { +: [28.0, cmd_w] }] }, ypos, copy_w, 34.0, "Copy", 0] }, 1] }, then: [{ call: [input.clipboard_set, cmd] }, { set: [<.store.message, "Download command copied"] }] }
+                      - set: [ypos, { +: [ypos, 54.0] }]
+                - decl: [col_size, f32, { +: [left, { "*": [wide, 0.7] }] }]
+                - if:
+                    condition: { gt: [<.images.parts.len, 0] }
+                    then:
+                      - call: [<.text, { +: [left, 20.0] }, ypos, "CONTENTS", 0x8796A8FF]
+                      - call: [<.text, col_size, ypos, <.images.total, 0x8796A8FF]
+                      - set: [ypos, { +: [ypos, 24.0] }]
+                      - call: [<.rule, { +: [left, 14.0] }, ypos, { -: [wide, 28.0] }]
+                      - decl: [pidx, i32, 0]
+                      - while:
+                          condition: { and: [{ lt: [pidx, <.images.parts.len] }, { lt: [pidx, 6] }] }
+                          body:
+                            - decl: [line, string, { at: [<.images.parts, pidx] }]
+                            - decl: [cells, list<string>, { call: [line.split, "   "] }]
+                            - call: [<.row_text, { +: [left, 20.0] }, ypos, 26.0, { -: [col_size, { +: [left, 32.0] }] }, { at: [cells, 0] }, 0xDFE6EFFF]
+                            - if: { condition: { gt: [cells.len, 1] }, then: [{ call: [<.row_text, col_size, ypos, 26.0, { -: [{ +: [left, wide] }, { +: [col_size, 20.0] }] }, { at: [cells, 1] }, 0x8796A8FF] }] }
+                            - set: [ypos, { +: [ypos, 26.0] }]
+                            - set: [pidx, { +: [pidx, 1] }]
+                      - if: { condition: { gt: [<.images.parts.len, 6] }, then: [{ call: [<.row_text, { +: [left, 20.0] }, ypos, 26.0, 200.0, "+${{ -: [<.images.parts.len, 6] }}", 0x8796A8FF] }, { set: [ypos, { +: [ypos, 26.0] }] }] }
+                      - set: [ypos, { +: [ypos, 16.0] }]
+                - call: [<.text, { +: [left, 20.0] }, ypos, "TAG", 0x8796A8FF]
+                - set: [ypos, { +: [ypos, 24.0] }]
+                - call: [<.rule, { +: [left, 14.0] }, ypos, { -: [wide, 28.0] }]
+                - decl: [row_h, f32, 30.0]
+                - decl: [list_h, f32, { -: [{ +: [top, tall] }, { +: [ypos, 10.0] }] }]
+                - decl: [count, i32, <.images.tags.len]
+                - if: { condition: { eq: [count, 0] }, then: [{ call: [<.text, { +: [left, 20.0] }, { +: [ypos, 10.0] }, "Empty", 0x8796A8FF] }] }
+                - decl: [fits, i32, { cast: [{ /: [list_h, row_h] }, i32] }]
+                - decl: [list_top, f32, ypos]
+                - set: [<.tag_scroll, { call: [<.scrolled, <.tag_scroll, count, fits, left, list_top, wide, list_h] }]
+                - decl: [idx, i32, <.tag_scroll]
+                - while:
+                    condition: { and: [{ lt: [idx, count] }, { le: [{ +: [ypos, row_h] }, { +: [top, tall] }] }] }
+                    body:
+                      - decl: [tag, string, { at: [<.images.tags, idx] }]
+                      - if: { condition: { eq: [tag, <.images.tag] }, then: [{ call: [<.fill, { +: [left, 14.0] }, ypos, { -: [wide, 28.0] }, row_h, 0x1B2638FF] }] }
+                      - if: { condition: { eq: [{ call: [<.hit, { +: [left, 14.0] }, ypos, { -: [wide, 28.0] }, row_h] }, 1] }, then: [{ call: [<.store.ask, "pick_tag", tag] }] }
+                      - call: [<.row_text, { +: [left, 20.0] }, ypos, row_h, { -: [wide, 44.0] }, tag, 0xDFE6EFFF]
+                      - set: [ypos, { +: [ypos, row_h] }]
+                      - call: [<.rule, { +: [left, 14.0] }, ypos, { -: [wide, 28.0] }]
+                      - set: [idx, { +: [idx, 1] }]
+                - call: [<.scrollbar, <.tag_scroll, count, fits, left, list_top, wide, list_h]
 
           - def:
               name: project_detail
@@ -1602,72 +1592,6 @@
                 - if: { condition: { eq: [page, 4] }, then: [{ call: [<.login_page] }] }
                 - call: [<.footer]
                 - call: [ui.end]
-
-          # Fonts and the widget styles; after ui.init.  The font comes from
-          # the asset bundle (ui/assets/fonts/ui.ttf, build.sh); without it
-          # (a native run without --asset-roots) aiml's built-in font.
-          - def:
-              name: setup_style
-              body:
-                - decl: [stem, string, "ui"]
-                - decl: [font, ui_font, { call: [gl.font, stem, 15.0] }]
-                - if: { condition: { peq: [font, null] }, then: [{ set: [font, { call: [ui.load_font_default, 16.0] }] }] }
-                - if: { condition: { neq: [font, null] }, then: [{ call: [ui.set_default_font, font] }] }
-                - decl: [big, ui_font, { call: [gl.font, stem, 22.0] }]
-                - decl: [theme, ui_style]
-                - set: [theme.color, 0xDFE6EFFF]
-                - set: [theme.bg_color, 0x0A0D14FF]
-                - set: [theme.hover_color, 0x16202EFF]
-                - set: [theme.active_color, 0x16202EFF]
-                - set: [theme.border_color, 0x2C3A50FF]
-                - set: [theme.border_width, 1.0]
-                - set: [theme.corner_radius, 4.0]
-                - set: [theme.font_size, 15.0]
-                - set: [theme.padding_h, 10.0]
-                - set: [theme.padding_v, 8.0]
-                - set: [theme.opacity, 1.0]
-                - set: [theme.size_w, -1.0]
-                - set: [theme.size_h, -1.0]
-                - if: { condition: { neq: [font, null] }, then: [{ set: [theme.font, font] }] }
-                - call: [ui.set_default_style, theme]
-                - decl: [bare, ui_style]
-                - set: [bare.color, 0xDFE6EFFF]
-                - set: [bare.bg_color, 0x00000000]
-                - set: [bare.border_color, 0x00000000]
-                - set: [bare.border_width, 0.0]
-                - set: [bare.opacity, 1.0]
-                - set: [bare.font_size, 15.0]
-                - set: [bare.size_w, -1.0]
-                - set: [bare.size_h, -1.0]
-                - set: [<.bare, bare]
-                - set: [<.input_style, { call: [ui.label_style_new] }]
-                - call: [<.input_style.set_size_h, 34.0]
-                - set: [<.big_style, { call: [ui.label_style_new] }]
-                - if: { condition: { neq: [big, null] }, then: [{ call: [<.big_style.set_font, big] }] }
-
-          # The vocabulary is loaded once; the choice is kept in the browser
-          # (localStorage), so a reload keeps the language.
-          - def:
-              name: load_lang
-              static_off: ["str_cmp"]
-              body:
-                - decl: [langs, string, { call: [io.read_asset, "languages"] }]
-                - decl: [words, string, { call: [io.read_asset, "vocab"] }]
-                - if: { condition: { or: [{ eq: [langs.len, 0] }, { eq: [words.len, 0] }] }, then: [{ return: [] }] }
-                - decl: [loaded, i32, { call: [vocab.load, langs, words] }]
-                - if: { condition: { neq: [loaded, 0] }, then: [{ return: [] }] }
-                - decl: [kept, string, { call: [storage.get, "kontor.lang"] }]
-                - if: { condition: { and: [{ neq: [kept, null] }, { eq: [kept, "de"] }] }, then: [{ call: [<.set_lang, 1] }] }
-
-          - def:
-              name: set_lang
-              args: [[which, i32]]
-              body:
-                - set: [<.lang, which]
-                - call: [vocab.set_language, which]
-                - decl: [code, string, "en"]
-                - if: { condition: { eq: [which, 1] }, then: [{ set: [code, "de"] }] }
-                - call: [storage.set, "kontor.lang", code]
 
           # The browser loop (no engine.run: its callbacks are free functions
           # and would need a global anchor).  On wasm32 the sleep yields to the

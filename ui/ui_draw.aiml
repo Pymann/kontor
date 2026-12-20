@@ -1,0 +1,251 @@
+# The drawing half of kontor's web UI: UiView's state and its primitives
+# (rectangles, text, pointer tests, styles, language).  They know nothing of
+# what kontor_ui.aiml shows with them.  Those with more than five arguments
+# (box, button, field, ...) are in kontor_ui.aiml: aiml allows them in a
+# classgroup only.  Split off it so each file stays within
+# aiml's size limits (spec/49 §3).
+#
+# The view draws with ui.draw_* at window pixels and tests its own
+# clicks (ui_hit).  aiml's grid widgets place every widget at the full
+# width of its cell and `ui.same_line` puts the next one on top of the
+# previous (aiml 1.0.2.8), so a row of buttons cannot be laid out with
+# them; only the text fields are aiml widgets, each in a grid cell of
+# its own (place_begin).  Colours are the ones cosmos uses.
+
+# ── drawing state (which widget had focus etc. lives in aiml's ui) ────────
+
+- class:
+    name: UiView
+    members:
+      - [win, window_handle, null, { access: public }]
+      - [width, i32, 1280, { access: public }]
+      - [height, i32, 800, { access: public }]
+      - [width_f, f32, 1280.0, { access: public }]
+      - [height_f, f32, 800.0, { access: public }]
+      # this frame's pointer: position, button released, wheel
+      - [mouse_x, f32, 0.0, { access: public }]
+      - [mouse_y, f32, 0.0, { access: public }]
+      - [released, i32, 0, { access: public }]
+      - [wheel, f32, 0.0, { access: public }]
+      # first visible row of each list
+      - [proj_scroll, i32, 0, { access: public }]
+      - [ver_scroll, i32, 0, { access: public }]
+      - [gen_scroll, i32, 0, { access: public }]
+      - [tag_scroll, i32, 0, { access: public }]
+      - [user_scroll, i32, 0, { access: public }]
+      # text field generation (field) and the page it was made for
+      - [form_gen, i32, 0, { access: public }]
+      - [shown_page, i32, -1, { access: public }]
+      - [crumb, string, "Artifacts", { access: public }]
+      - [tree_scroll, i32, 0, { access: public }]
+      # the scrollbar being dragged, named by its list's left edge (-1 none;
+      # no two lists of a page share it), and where its thumb was gripped
+      - [bar_left, f32, -1.0, { access: public }]
+      - [bar_grip, f32, 0.0, { access: public }]
+      - [pressed, i32, 0, { access: public }]
+      # 0 English (the source), 1 German (ui/assets/vocab, aiml spec/44_8)
+      - [lang, i32, 0, { access: public }]
+      - [bare, ui_style, null, { access: public }]
+      - [input_style, ui_label_style, null, { access: public }]
+      - [big_style, ui_label_style, null, { access: public }]
+    methods:
+      # ── primitives ──────────────────────────────────────────────────
+      - def:
+          name: fill
+          args: [[left, f32], [top, f32], [wide, f32], [tall, f32], [color, i32]]
+          body:
+            - call: [ui.draw_rect, left, top, wide, tall, color]
+
+      - def:
+          name: text
+          args: [[left, f32], [top, f32], [line, string], [color, i32]]
+          body:
+            - call: [ui.draw_text, left, top, { call: [vocab.lookup, line] }, color]
+
+      - def:
+          name: text_big
+          args: [[left, f32], [top, f32], [line, string], [color, i32]]
+          body:
+            - if:
+                condition: { neq: [<.big_style, null] }
+                then:
+                  - call: [ui.draw_text, left, top, { call: [vocab.lookup, line] }, color, <.big_style]
+                else:
+                  - call: [ui.draw_text, left, top, { call: [vocab.lookup, line] }, color]
+
+      # `line` cut to `wide` pixels, with "..." when it had to be cut.
+      - def:
+          name: fit
+          args: [[line, string], [wide, f32]]
+          return: string
+          body:
+            - if: { condition: { le: [{ call: [ui.measure_text, line] }, wide] }, then: [{ return: [line] }] }
+            - decl: [keep, i32, line.len]
+            - decl: [cut, string, line]
+            - while:
+                condition: { and: [{ gt: [keep, 0] }, { gt: [{ call: [ui.measure_text, "${cut}..."] }, wide] }] }
+                body:
+                  - set: [keep, { -: [keep, 1] }]
+                  - set: [cut, { call: [line.substr, 0, keep] }]
+            - return: ["${cut}..."]
+
+      - def:
+          name: text_fit
+          args: [[left, f32], [top, f32], [wide, f32], [line, string], [color, i32]]
+          body:
+            - call: [ui.draw_text, left, top, { call: [<.fit, { call: [vocab.lookup, line] }, wide] }, color]
+
+      - def:
+          name: hover
+          args: [[left, f32], [top, f32], [wide, f32], [tall, f32]]
+          return: i32
+          body:
+            - if:
+                condition: { and: [{ and: [{ ge: [<.mouse_x, left] }, { lt: [<.mouse_x, { +: [left, wide] }] }] }, { and: [{ ge: [<.mouse_y, top] }, { lt: [<.mouse_y, { +: [top, tall] }] }] }] }
+                then: [{ return: [1] }]
+            - return: [0]
+
+      # 1 when the mouse button came up over the rectangle this frame.
+      - def:
+          name: hit
+          args: [[left, f32], [top, f32], [wide, f32], [tall, f32]]
+          return: i32
+          body:
+            - if: { condition: { eq: [<.released, 0] }, then: [{ return: [0] }] }
+            - return: [{ call: [<.hover, left, top, wide, tall] }]
+
+      # Width a button needs for `label`.
+      - def:
+          name: button_w
+          args: [[label, string]]
+          return: f32
+          body:
+            - return: [{ +: [{ call: [ui.measure_text, { call: [vocab.lookup, label] }] }, 28.0] }]
+
+      # A table header line (column captions in dim text, a rule below).
+      - def:
+          name: rule
+          args: [[left, f32], [top, f32], [wide, f32]]
+          body:
+            - call: [<.fill, left, top, wide, 1.0, 0x1E2938FF]
+
+      # A grid cell exactly over the rectangle, for one aiml text widget.
+      # Its own background is switched off (the cell would paint one).
+      - def:
+          name: place_begin
+          args: [[left, f32], [top, f32], [wide, f32], [tall, f32]]
+          body:
+            - decl: [win_w, f32, <.width_f]
+            - decl: [win_h, f32, <.height_f]
+            - decl: [cols, buffer<f32>, [{ /: [{ call: [math.max, left, 1.0] }, win_w] }, { /: [wide, win_w] }, 1.0]]
+            - decl: [rows, buffer<f32>, [{ /: [{ call: [math.max, top, 1.0] }, win_h] }, { /: [tall, win_h] }, 1.0]]
+            - call: [ui.set_gap, 0.0, 0.0]
+            - call: [ui.begin_grid, cols, rows]
+            - call: [ui.push_style, <.bare]
+            - call: [ui.begin_cell, 1, 1, 1, 1]
+            - call: [ui.pop_style]
+
+      - def:
+          name: place_end
+          body:
+            - call: [ui.end_cell]
+            - call: [ui.end_grid]
+
+      # A coloured dot (status, like cosmos' run list).
+      - def:
+          name: dot
+          args: [[left, f32], [top, f32], [color, i32]]
+          body:
+            - call: [ui.draw_rect, left, top, 8.0, 8.0, color]
+
+      # Height of a list's scrollbar thumb: the share of rows in view.
+      - def:
+          name: thumb_h
+          args: [[count, i32], [fits, i32], [tall, f32]]
+          return: f32
+          body:
+            - return: [{ call: [math.max, 24.0, { /: [{ "*": [tall, { cast: [fits, f32] }] }, { cast: [count, f32] }] }] }]
+
+      # A small triangle drawn from 1 px rectangles: pointing down when
+      # open, right when closed (the font has no ▸/▾).
+      - def:
+          name: arrow
+          args: [[left, f32], [top, f32], [open, i32], [color, i32]]
+          body:
+            - decl: [step, i32, 0]
+            - while:
+                condition: { lt: [step, 5] }
+                body:
+                  - decl: [off, f32, { cast: [step, f32] }]
+                  - decl: [span, f32, { -: [9.0, { "*": [off, 2.0] }] }]
+                  - if:
+                      condition: { eq: [open, 1] }
+                      then: [{ call: [<.fill, { +: [left, off] }, { +: [top, { +: [off, 2.0] }] }, span, 1.0, color] }]
+                      else: [{ call: [<.fill, { +: [left, { +: [off, 2.0] }] }, { +: [top, off] }, 1.0, span, color] }]
+                  - set: [step, { +: [step, 1] }]
+
+      # Fonts and the widget styles; after ui.init.  The font comes from
+      # the asset bundle (ui/assets/fonts/ui.ttf, build.sh); without it
+      # (a native run without --asset-roots) aiml's built-in font.
+      - def:
+          name: setup_style
+          body:
+            - decl: [stem, string, "ui"]
+            - decl: [font, ui_font, { call: [gl.font, stem, 15.0] }]
+            - if: { condition: { peq: [font, null] }, then: [{ set: [font, { call: [ui.load_font_default, 16.0] }] }] }
+            - if: { condition: { neq: [font, null] }, then: [{ call: [ui.set_default_font, font] }] }
+            - decl: [big, ui_font, { call: [gl.font, stem, 22.0] }]
+            - decl: [theme, ui_style]
+            - set: [theme.color, 0xDFE6EFFF]
+            - set: [theme.bg_color, 0x0A0D14FF]
+            - set: [theme.hover_color, 0x16202EFF]
+            - set: [theme.active_color, 0x16202EFF]
+            - set: [theme.border_color, 0x2C3A50FF]
+            - set: [theme.border_width, 1.0]
+            - set: [theme.corner_radius, 4.0]
+            - set: [theme.font_size, 15.0]
+            - set: [theme.padding_h, 10.0]
+            - set: [theme.padding_v, 8.0]
+            - set: [theme.opacity, 1.0]
+            - set: [theme.size_w, -1.0]
+            - set: [theme.size_h, -1.0]
+            - if: { condition: { neq: [font, null] }, then: [{ set: [theme.font, font] }] }
+            - call: [ui.set_default_style, theme]
+            - decl: [bare, ui_style]
+            - set: [bare.color, 0xDFE6EFFF]
+            - set: [bare.bg_color, 0x00000000]
+            - set: [bare.border_color, 0x00000000]
+            - set: [bare.border_width, 0.0]
+            - set: [bare.opacity, 1.0]
+            - set: [bare.font_size, 15.0]
+            - set: [bare.size_w, -1.0]
+            - set: [bare.size_h, -1.0]
+            - set: [<.bare, bare]
+            - set: [<.input_style, { call: [ui.label_style_new] }]
+            - call: [<.input_style.set_size_h, 34.0]
+            - set: [<.big_style, { call: [ui.label_style_new] }]
+            - if: { condition: { neq: [big, null] }, then: [{ call: [<.big_style.set_font, big] }] }
+
+      # The vocabulary is loaded once; the choice is kept in the browser
+      # (localStorage), so a reload keeps the language.
+      - def:
+          name: load_lang
+          static_off: ["str_cmp"]
+          body:
+            - decl: [langs, string, { call: [io.read_asset, "languages"] }]
+            - decl: [words, string, { call: [io.read_asset, "vocab"] }]
+            - if: { condition: { or: [{ eq: [langs.len, 0] }, { eq: [words.len, 0] }] }, then: [{ return: [] }] }
+            - decl: [loaded, i32, { call: [vocab.load, langs, words] }]
+            - if: { condition: { neq: [loaded, 0] }, then: [{ return: [] }] }
+            - decl: [kept, string, { call: [storage.get, "kontor.lang"] }]
+            - if: { condition: { and: [{ neq: [kept, null] }, { eq: [kept, "de"] }] }, then: [{ call: [<.set_lang, 1] }] }
+
+      - def:
+          name: set_lang
+          args: [[which, i32]]
+          body:
+            - set: [<.lang, which]
+            - call: [vocab.set_language, which]
+            - decl: [code, string, "en"]
+            - if: { condition: { eq: [which, 1] }, then: [{ set: [code, "de"] }] }
+            - call: [storage.set, "kontor.lang", code]
