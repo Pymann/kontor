@@ -71,6 +71,29 @@ overwrite a published version or write a deleted one again.  A private CA goes t
 
 ### On a server
 
+With a venv (aiml spec/68 §16) no script is needed: `aiml.tool.json` declares the
+service.  The data, the `tls/` files and `kontor.env` (`KONTOR_ADMIN_TOKEN=…`, mode
+600) lie **beside** the venv, so a new venv never touches them:
+
+```
+~/kontor/venv/        bin/kontor, lib/      (replaced by an update)
+~/kontor/kontor.env   the admin token
+~/kontor/data/        repository, kontor.yaml
+~/kontor/logs/
+```
+
+```bash
+. ~/kontor/venv/env
+aiml venv service show kontor --lan      # the unit, nothing is changed
+aiml venv service install kontor --lan   # kontor-server.service, port 8443
+```
+
+Without `--lan` the service answers on this machine only.  A host needs `libgl1`
+(aiml leaves the OpenGL stack to the system).  Never build that venv from a
+checkout that holds `tls/`: the package is the whole directory.
+
+The older way, without a venv on the server:
+
 `deploy.sh` puts the built kontor on a host over SSH: it bundles the binary with
 every shared library it resolves except the glibc core, mints a private CA and a
 server certificate on first run, writes `kontor.yaml` and a systemd unit, and

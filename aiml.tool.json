@@ -3,5 +3,25 @@
     "name": "kontor",
     "version": "0.1.0",
     "programs": ["kontor"],
-    "package": "."
+    "package": ".",
+    "service": {
+        "server": {
+            "Unit": {
+                "Description": "kontor artifact repository",
+                "After": "network-online.target",
+                "Wants": "network-online.target"
+            },
+            "Service": {
+                "WorkingDirectory": "$AIML_VENV/..",
+                "EnvironmentFile": "$AIML_VENV/../kontor.env",
+                "ExecStart": "$AIML_VENV/bin/kontor 8443 $AIML_VENV/../data",
+                "ReadWritePaths": ["$AIML_VENV/../data", "$AIML_VENV/../logs"],
+                "StandardOutput": "append:$AIML_VENV/../logs/kontor.log",
+                "StandardError": "append:$AIML_VENV/../logs/kontor.log",
+                "Restart": "on-failure",
+                "RestartSec": "2",
+                "NoNewPrivileges": "yes"
+            }
+        }
+    }
 }
