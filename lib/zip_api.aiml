@@ -1,62 +1,15 @@
 # kontor.zipapi — POST /generic/<archive>.zip/<entry path>: one more entry in a
 # stored ZIP archive, without repacking it (doc/spec/zip_append.md).  A free
 # function over the RepositoryApi, so lib/api.aiml stays under the file-size
-# limit (aiml spec/49 §3); kontor.aiml routes to it under the lock.
+# limit (aiml spec/49 §3); kontor.aiml routes to it under the lock.  A stored
+# tar.gz in the URL goes on to lib/targz_api.aiml.
 
 - namespace: kontor.zipapi
 
 - import: "api.aiml"
 - import: "ziparchive.aiml"
-
-# The stored archive a POST URL names (ZA-01a): the first prefix of `rest`
-# whose last segment ends in .zip (any case) and that is a stored generic
-# file; "" if there is none.
-- def:
-    name: archive_of
-    args: [[data_dir, string], [rest, string]]
-    return: string
-    body:
-      - decl: [segs, list<string>, { call: [rest.split, "/"] }]
-      - decl: [prefix, string, ""]
-      - decl: [idx, i32, 0]
-      - while:
-          condition: { lt: [idx, segs.len] }
-          body:
-            - decl: [seg, string, { at: [segs, idx] }]
-            - if:
-                condition: { eq: [idx, 0] }
-                then:
-                  - set: [prefix, seg]
-                else:
-                  - set: [prefix, "${prefix}/${seg}"]
-            - decl: [low, string, { call: [seg.lower] }]
-            - if:
-                condition:
-                  and:
-                    - { eq: [{ call: [low.ends_with, ".zip"] }, 1] }
-                    - { eq: [{ call: [kontor.text.safe_rel_path, prefix] }, 1] }
-                    - { call: [io.exists, "${data_dir}/generic/${prefix}/blob.sha256"] }
-                then:
-                  - return: [prefix]
-            - set: [idx, { +: [idx, 1] }]
-      - return: [""]
-
-# Percent-decodes a URL path piece (the request path arrives encoded); the
-# URL parser does the decoding, with + and & kept literal as in a path.
-- def:
-    name: decode_path
-    args: [[raw, string]]
-    return: string
-    body:
-      - decl: [safe, string, { call: [raw.replace, "+", "%2B"] }]
-      - set: [safe, { call: [safe.replace, "&", "%26"] }]
-      - decl: [purl, url, { call: [http.parse_url, "http://path.invalid/?v=${safe}"] }]
-      - decl: [val, string, { call: [purl.get_param.get, "v"] }]
-      - if:
-          condition: { eq: [val, null] }
-          then:
-            - return: [""]
-      - return: [val]
+- import: "archive_url.aiml"
+- import: "targz_api.aiml"
 
 # POST /generic/<archive>.zip/<entry path>: adds the body as one more entry
 # to the stored ZIP archive without repacking it (doc/spec/zip_append.md).
@@ -69,20 +22,26 @@
       - decl: [cut, i32, 9]
       - if: { condition: { eq: [{ call: [full.starts_with, "/api/v1/generic/"] }, 1] }, then: [{ set: [cut, 16] }] }
       - decl: [rest, string, { call: [full.substr, cut] }]
-      - decl: [rel, string, { call: [kontor.zipapi.archive_of, api.data_dir, rest] }]
+      - decl: [rel, string, { call: [kontor.archive.archive_of, api.data_dir, rest] }]
       - if:
           condition: { eq: [rel.len, 0] }
           then:
             # Rights first, so a 404 tells nobody what exists.
             - decl: [asker, kontor.auth.Principal, { call: [api.authorize_on, xch, "write", "generic/${rest}"] }]
             - if: { condition: { eq: [asker.valid, 0] }, then: [{ return: [] }] }
-            - call: [xch.fail, 404, "not_found", "no stored .zip archive in ${rest}"]
+            - call: [xch.fail, 404, "not_found", "no stored .zip, .tar.gz or .tgz archive in ${rest}"]
             - return: []
       - decl: [who, kontor.auth.Principal, { call: [api.authorize_on, xch, "write", "generic/${rel}"] }]
       - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
+      # a tar.gz is repacked (doc/spec/targz_append.md)
+      - if:
+          condition: { eq: [{ call: [kontor.archive.is_targz, rel] }, 1] }
+          then:
+            - call: [kontor.targzapi.add, api, xch, rel, { call: [rest.substr, rel.len] }, who.name]
+            - return: []
       # ZA-02: the entry path after <archive>.zip/
       - decl: [entry, string, ""]
-      - if: { condition: { gt: [rest.len, { +: [rel.len, 1] }] }, then: [{ set: [entry, { call: [kontor.zipapi.decode_path, { call: [rest.substr, { +: [rel.len, 1] }] }] }] }] }
+      - if: { condition: { gt: [rest.len, { +: [rel.len, 1] }] }, then: [{ set: [entry, { call: [kontor.archive.decode_path, { call: [rest.substr, { +: [rel.len, 1] }] }] }] }] }
       - if:
           condition: { or: [{ gt: [entry.len, 65535] }, { eq: [{ call: [kontor.text.safe_rel_path, entry] }, 0] }] }
           then:

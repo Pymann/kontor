@@ -1,0 +1,304 @@
+# kontor.targzapi — POST /generic/<archive>.tar.gz[/<entry path>]: files added to
+# a stored tar.gz (doc/spec/targz_append.md).  lib/zip_api.aiml finds the
+# archive in the URL, checks the right and comes here; all under the lock.
+
+- namespace: kontor.targzapi
+
+- import: "api.aiml"
+- import: "tararchive.aiml"
+- import: "archive_url.aiml"
+
+# One request: the archive and the rest of the URL behind it ("" or
+# "/<entry path>"), who asks, and the temp files, removed whatever happens.
+- class:
+    name: Job
+    members:
+      - [data_dir, string, "", { access: public }]
+      - [rel, string, "", { access: public }]
+      - [tail, string, "", { access: public }]
+      - [who, string, "", { access: public }]
+      - [paths, list<string>]
+    methods:
+      - def:
+          name: file
+          access: public
+          args: [[prefix, string]]
+          return: string
+          body:
+            - decl: [path, string, { call: [kontor.store.temp_path, <.data_dir, prefix] }]
+            - call: [<.paths.push, path]
+            - return: [path]
+
+      - def:
+          name: clean
+          access: public
+          body:
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, <.paths.len] }
+                body:
+                  - decl: [path, string, { at: [<.paths, idx] }]
+                  - if: { condition: { call: [io.exists, path] }, then: [{ call: [io.remove, path] }] }
+                  - set: [idx, { +: [idx, 1] }]
+
+# The files of a tar body (TA-02) as additions.  Answers the error itself and
+# returns 1, else 0.
+- def:
+    name: take_tar
+    args: [[xch, ref<kontor.http.Exchange>], [adds, ref<kontor.tar.Additions>], [job, ref<kontor.targzapi.Job>], [part, string]]
+    return: i32
+    body:
+      - set: [adds.source, part]
+      - decl: [magic, buffer<u8>, { call: [bytes.file_slice, part, 0, 2] }]
+      - if:
+          condition: { and: [{ eq: [magic.len, 2] }, { eq: [{ call: [bytes.u8, magic, 0] }, 31] }, { eq: [{ call: [bytes.u8, magic, 1] }, 139] }] }
+          then:
+            - set: [adds.source, { call: [job.file, "tarbody"] }]
+            - if:
+                condition: { lt: [{ call: [bytes.gunzip_file, part, adds.source] }, 0] }
+                then:
+                  - call: [xch.fail, 400, "bad_body", "the body is a damaged gzip file"]
+                  - return: [1]
+      - decl: [index, ptr<kontor.tar.Index>, { new: kontor.tar.Index }]
+      - call: [index.read, adds.source]
+      - if:
+          condition: { gt: [index.status.len, 0] }
+          then:
+            - call: [xch.fail, 400, "bad_body", "the body is no tar kontor can read"]
+            - return: [1]
+      - decl: [idx, i32, 0]
+      - while:
+          condition: { lt: [idx, index.names.len] }
+          body:
+            - decl: [flag, i64, { at: [index.flags, idx] }]
+            - decl: [name, string, { at: [index.names, idx] }]
+            - if:
+                condition: { and: [{ neq: [flag, 48] }, { neq: [flag, 53] }, { neq: [flag, 103] }] }
+                then:
+                  - call: [xch.fail, 400, "bad_entry", "${name} is a link or a special file"]
+                  - return: [1]
+            - if:
+                condition: { eq: [flag, 48] }
+                then:
+                  - if:
+                      condition: { or: [{ gt: [name.len, 65535] }, { eq: [{ call: [kontor.text.safe_rel_path, name] }, 0] }] }
+                      then:
+                        - call: [xch.fail, 400, "bad_entry", "invalid path in the body: ${name}"]
+                        - return: [1]
+                  - call: [adds.add, name, { at: [index.datas, idx] }, { at: [index.sizes, idx] }, { at: [index.modes, idx] }]
+            - set: [idx, { +: [idx, 1] }]
+      - if:
+          condition: { eq: [adds.names.len, 0] }
+          then:
+            - call: [xch.fail, 400, "bad_entry", "the body has no file"]
+            - return: [1]
+      - decl: [twice, string, { call: [kontor.tar.clash, adds] }]
+      - if:
+          condition: { gt: [twice.len, 0] }
+          then:
+            - call: [xch.fail, 400, "bad_entry", "${twice} comes twice in the body, or as a file and a directory"]
+            - return: [1]
+      - return: [0]
+
+# {"name":…,"size":…,"replaced":…} of one addition.
+- def:
+    name: file_json
+    args: [[adds, ref<kontor.tar.Additions>], [pos, i32]]
+    return: string
+    body:
+      - decl: [name_json, string, { call: [kontor.text.json_str, { at: [adds.names, pos] }] }]
+      - decl: [size, i64, { at: [adds.sizes, pos] }]
+      - decl: [gone, i64, { at: [adds.replaces, pos] }]
+      - decl: [replaced, string, "false"]
+      - if: { condition: { ge: [gone, 0] }, then: [{ set: [replaced, "true"] }] }
+      - return: ["{\"name\":${name_json},\"size\":${size},\"replaced\":${replaced}}"]
+
+# The request after the archive was found and the right checked.
+- def:
+    name: work
+    static_off: ["str_cmp"]
+    args: [[api, ref<kontor.api.RepositoryApi>], [xch, ref<kontor.http.Exchange>], [job, ref<kontor.targzapi.Job>]]
+    body:
+      - decl: [rel, string, job.rel]
+      - decl: [tail, string, job.tail]
+      - decl: [who, string, job.who]
+      # TA-01, TA-02: one file, or the files of a tar
+      - decl: [many, i32, 0]
+      - decl: [entry, string, ""]
+      - if:
+          condition: { eq: [tail.len, 0] }
+          then:
+            - decl: [ctype, string, { call: [xch.header, "content-type"] }]
+            - set: [ctype, { call: [ctype.lower] }]
+            - if:
+                condition: { eq: [{ call: [ctype.starts_with, "application/x-tar"] }, 0] }
+                then:
+                  - call: [xch.fail, 400, "bad_entry", "no entry path after ${rel}/, and no tar body (Content-Type: application/x-tar)"]
+                  - return: []
+            - set: [many, 1]
+          else:
+            - set: [entry, { call: [kontor.archive.decode_path, { call: [tail.substr, 1] }] }]
+            - if:
+                condition: { or: [{ gt: [entry.len, 65535] }, { eq: [{ call: [kontor.text.safe_rel_path, entry] }, 0] }] }
+                then:
+                  - call: [xch.fail, 400, "bad_entry", "invalid entry path after ${rel}/"]
+                  - return: []
+      # TA-03: headers
+      - decl: [method, string, { call: [xch.header, "x-zip-method"] }]
+      - decl: [old_method, string, { call: [xch.query, "method"] }]
+      - if:
+          condition: { or: [{ gt: [method.len, 0] }, { gt: [old_method.len, 0] }] }
+          then:
+            - call: [xch.fail, 400, "bad_method", "a tar.gz has no method per entry"]
+            - return: []
+      - decl: [ow_raw, string, { call: [xch.header, "x-entry-overwrite"] }]
+      - decl: [ow_text, string, { call: [ow_raw.lower] }]
+      - set: [ow_text, { call: [ow_text.trim] }]
+      - decl: [overwrite, i32, 1]
+      - if:
+          condition: { eq: [ow_text, "false"] }
+          then:
+            - set: [overwrite, 0]
+          else:
+            - if:
+                condition: { and: [{ gt: [ow_text.len, 0] }, { neq: [ow_text, "true"] }] }
+                then:
+                  - call: [xch.fail, 400, "bad_overwrite", "X-Entry-Overwrite must be true or false"]
+                  - return: []
+      - decl: [dir, string, "${api.data_dir}/generic/${rel}"]
+      - decl: [digest, string, { call: [kontor.store.read_text, "${dir}/blob.sha256"] }]
+      - if:
+          condition: { eq: [digest.len, 0] }
+          then:
+            - call: [xch.fail, 404, "not_found", "not found"]
+            - return: []
+      - decl: [if_match, string, { call: [xch.header, "if-match"] }]
+      - decl: [want, string, { call: [if_match.replace, "\"", ""] }]
+      - set: [want, { call: [want.trim] }]
+      - if:
+          condition: { and: [{ gt: [want.len, 0] }, { neq: [{ call: [want.lower] }, digest] }] }
+          then:
+            - call: [xch.fail, 412, "changed", "the archive is ${digest} now"]
+            - return: []
+      - if:
+          condition: { gt: [{ call: [xch.body_len] }, 1073741824] }
+          then:
+            - call: [xch.fail, 413, "entry_too_large", "the body may be at most 1 GiB"]
+            - return: []
+      - decl: [blob, string, { call: [kontor.store.blob_path, api.data_dir, digest] }]
+      - if:
+          condition: { gt: [{ call: [io.file_size, blob] }, 536870912] }
+          then:
+            - call: [xch.fail, 413, "archive_too_large", "archives over 512 MiB are not repacked here; upload a new one with PUT"]
+            - return: []
+      # The body, checked like an upload (X-Checksum-Sha256)
+      - decl: [part, string, { call: [job.file, "tarentry"] }]
+      - if:
+          condition: { neq: [{ call: [xch.body_to_file, part] }, 0] }
+          then:
+            - call: [xch.error, 500, "could not store upload"]
+            - return: []
+      - decl: [expected, string, { call: [xch.header, "x-checksum-sha256"] }]
+      - if:
+          condition: { gt: [expected.len, 0] }
+          then:
+            - decl: [actual, string, { call: [hash.sha256_file, part] }]
+            - if:
+                condition: { neq: [{ call: [expected.lower] }, actual] }
+                then:
+                  - call: [xch.error, 400, "checksum mismatch: body sha256 is ${actual}"]
+                  - return: []
+      - decl: [adds, ptr<kontor.tar.Additions>, { new: kontor.tar.Additions }]
+      - if:
+          condition: { eq: [many, 1] }
+          then:
+            - if: { condition: { neq: [{ call: [take_tar, xch, adds, job, part] }, 0] }, then: [{ return: [] }] }
+          else:
+            - set: [adds.source, part]
+            - call: [adds.add, entry, 0, { call: [io.file_size, part] }, 420]
+      # The archive as it is (TA-10)
+      - decl: [old_tar, string, { call: [job.file, "oldtar"] }]
+      - decl: [old, ptr<kontor.tar.Index>, { new: kontor.tar.Index }]
+      - if:
+          condition: { lt: [{ call: [bytes.gunzip_file, blob, old_tar] }, 0] }
+          then:
+            - call: [xch.fail, 422, "not_targz", "${rel} is no gzip file"]
+            - return: []
+      - call: [old.read, old_tar]
+      - if:
+          condition: { gt: [old.status.len, 0] }
+          then:
+            - call: [xch.fail, 422, "not_targz", "${rel} holds no tar kontor can extend (${old.status})"]
+            - return: []
+      - decl: [taken, string, { call: [kontor.tar.plan, old, adds, overwrite] }]
+      - if:
+          condition: { gt: [taken.len, 0] }
+          then:
+            - call: [xch.fail, 409, "entry_exists", "${rel} already has ${taken}, or something in its way"]
+            - return: []
+      # TA-07: the new tar, packed, stored
+      - decl: [new_tar, string, { call: [job.file, "newtar"] }]
+      - decl: [packed, string, { call: [job.file, "targz"] }]
+      - if:
+          condition: { neq: [{ call: [kontor.tar.write, old_tar, old, adds, new_tar] }, 0] }
+          then:
+            - call: [xch.error, 500, "could not write the archive"]
+            - return: []
+      - decl: [size, i64, { call: [bytes.gzip_file, new_tar, packed, 6] }]
+      - if:
+          condition: { lt: [size, 0] }
+          then:
+            - call: [xch.error, 500, "could not pack the archive"]
+            - return: []
+      - decl: [stored, string, { call: [kontor.store.put_blob_file, api.data_dir, packed] }]
+      - if:
+          condition: { eq: [stored.len, 0] }
+          then:
+            - call: [xch.error, 500, "could not store blob"]
+            - return: []
+      - call: [kontor.store.write_text, api.data_dir, dir, "blob.sha256", stored]
+      - call: [api.catalog.stamp, dir, who, 0]
+      # TA-04, TA-09
+      - decl: [files, string, ""]
+      - decl: [fresh, i64, 0]
+      - decl: [idx, i32, 0]
+      - while:
+          condition: { lt: [idx, adds.names.len] }
+          body:
+            - decl: [one, string, { call: [file_json, adds, idx] }]
+            - if:
+                condition: { eq: [idx, 0] }
+                then:
+                  - set: [files, one]
+                else:
+                  - set: [files, "${files},${one}"]
+            - if: { condition: { lt: [{ at: [adds.replaces, idx] }, 0] }, then: [{ set: [fresh, { +: [fresh, 1] }] }] }
+            - set: [idx, { +: [idx, 1] }]
+      - decl: [entries, i64, { +: [old.count, fresh] }]
+      - decl: [number, i64, adds.names.len]
+      - call: [log.info, "generic POST ${rel} +${number} file(s) (${size} bytes, ${stored}) by ${who}"]
+      - decl: [rel_json, string, { call: [kontor.text.json_str, rel] }]
+      - decl: [told, string, "\"files\":${number}"]
+      - decl: [detail, string, "\"files\":[${files}]"]
+      - if:
+          condition: { eq: [many, 0] }
+          then:
+            - decl: [entry_json, string, { call: [kontor.text.json_str, entry] }]
+            - decl: [replaced, string, "false"]
+            - if: { condition: { eq: [fresh, 0] }, then: [{ set: [replaced, "true"] }] }
+            - set: [told, "\"entry\":${entry_json}"]
+            - set: [detail, "\"entry\":${files},\"replaced\":${replaced}"]
+      - call: [api.hooks.emit, "artifact.published", "{\"path\":${rel_json},\"sha256\":\"${stored}\",\"size\":${size},${told}}"]
+      - call: [xch.json, 201, "{\"path\":${rel_json},\"sha256\":\"${stored}\",\"size\":${size},\"previous_sha256\":\"${digest}\",\"entries\":${entries},${detail}}"]
+
+- def:
+    name: add
+    args: [[api, ref<kontor.api.RepositoryApi>], [xch, ref<kontor.http.Exchange>], [rel, string], [tail, string], [who, string]]
+    body:
+      - decl: [job, ptr<kontor.targzapi.Job>, { new: kontor.targzapi.Job }]
+      - set: [job.data_dir, api.data_dir]
+      - set: [job.rel, rel]
+      - set: [job.tail, tail]
+      - set: [job.who, who]
+      - call: [work, api, xch, job]
+      - call: [job.clean]

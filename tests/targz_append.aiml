@@ -1,0 +1,493 @@
+# Expected exit code: 0
+# End-to-end test of adding files to a stored tar.gz (doc/spec/targz_append.md
+# TA-20).  Starts kontor on a scratch data dir; `tar` reads the results, and
+# `aiml venv asset install` installs them.
+#   AIML_BIN=/path/to/aiml aiml tests/targz_append.aiml     (from the repository)
+# KONTOR_BIN=<program> tests a built kontor, PORT=<n> takes another port.
+- import: "../lib/tararchive.aiml"
+
+- decl: [g_aiml, string, ""]
+- decl: [g_base, string, ""]
+- decl: [g_work, string, ""]
+- decl: [g_auth, string, ""]       # value of the Authorization header, "" none
+- decl: [g_body, string, ""]       # last answer
+- decl: [g_fails, i32, 0]
+- decl: [g_passes, i32, 0]
+
+- def:
+    name: check
+    static_off: ["str_cmp"]
+    args: [[label, string], [got, string], [want, string]]
+    body:
+      - if:
+          condition: { eq: [got, want] }
+          then:
+            - set: [g_passes, { +: [g_passes, 1] }]
+            - print: ["  ok   ${label}"]
+          else:
+            - set: [g_fails, { +: [g_fails, 1] }]
+            - print: ["  FAIL ${label}: got '${got}' want '${want}'"]
+
+- def:
+    name: holds
+    args: [[text, string], [part, string]]
+    return: string
+    body:
+      - if: { condition: { ge: [{ call: [text.index_of, part] }, 0] }, then: [{ return: ["yes"] }] }
+      - return: ["no"]
+
+# The last answer holds `part`.
+- def:
+    name: says
+    args: [[label, string], [part, string]]
+    body:
+      - if:
+          condition: { ge: [{ call: [g_body.index_of, part] }, 0] }
+          then:
+            - call: [check, label, "yes", "yes"]
+          else:
+            - call: [check, label, g_body, part]
+
+# Runs a program (stderr with stdout) and returns what it printed; a failure
+# is "exit <n>: <output>".
+- def:
+    name: run
+    args: [[argv, list<string>]]
+    return: string
+    body:
+      - decl: [proc, process, { call: [sys.exe, argv, { capture: true }] }]
+      - if: { condition: { eq: [proc, null] }, then: [{ return: ["not started"] }] }
+      - decl: [code, i32, { call: [proc.wait] }]
+      - decl: [said, string, proc.stdout_buffer]
+      - decl: [moan, string, proc.stderr_buffer]
+      - if: { condition: { neq: [code, 0] }, then: [{ return: ["exit ${code}: ${said}${moan}"] }] }
+      - return: [{ call: [said.trim] }]
+
+# One request; `file` is the body ("" none), `heads` are "Name: value" lines.
+# Returns the status, the answer is in g_body.
+- def:
+    name: ask
+    args: [[method, string], [path, string], [file, string], [heads, string]]
+    return: string
+    body:
+      - decl: [full, string, "${g_base}${path}"]
+      - decl: [argv, list<string>, ["curl", "-s", "--path-as-is", "-o", "${g_work}/answer", "-w", "%{http_code}", "-X", method]]
+      - if: { condition: { gt: [g_auth.len, 0] }, then: [{ call: [argv.push, "-H"] }, { call: [argv.push, "Authorization: ${g_auth}"] }] }
+      - if: { condition: { gt: [file.len, 0] }, then: [{ call: [argv.push, "--data-binary"] }, { call: [argv.push, "@${file}"] }] }
+      - decl: [lines, list<string>, { call: [heads.split, "\n"] }]
+      - decl: [idx, i32, 0]
+      - while:
+          condition: { lt: [idx, lines.len] }
+          body:
+            - decl: [line, string, { at: [lines, idx] }]
+            - if: { condition: { gt: [line.len, 0] }, then: [{ call: [argv.push, "-H"] }, { call: [argv.push, line] }] }
+            - set: [idx, { +: [idx, 1] }]
+      - call: [argv.push, full]
+      - call: [io.write_file, "${g_work}/answer", ""]
+      - decl: [status, string, { call: [run, argv] }]
+      - set: [g_body, { call: [io.read_file, "${g_work}/answer"] }]
+      - return: [status]
+
+# POST of the text `content` to /generic/<path>.
+- def:
+    name: add
+    args: [[path, string], [content, string], [heads, string]]
+    return: string
+    body:
+      - call: [io.write_file, "${g_work}/body", content]
+      - return: [{ call: [ask, "POST", "/generic/${path}", "${g_work}/body", heads] }]
+
+# Text file below the work dir.
+- def:
+    name: put
+    args: [[place, string], [content, string]]
+    body:
+      - decl: [full, string, "${g_work}/${place}"]
+      - decl: [spot, path, full]
+      - call: [io.mkdir_all, { call: [spot.parent] }]
+      - call: [io.write_file, full, content]
+
+# The stored archive's digest, and a copy of it as <work>/<copy>.
+- def:
+    name: digest
+    args: [[rel, string]]
+    return: string
+    body:
+      - decl: [text, string, { call: [io.read_file, "${g_work}/data/generic/${rel}/blob.sha256"] }]
+      - return: [{ call: [text.trim] }]
+
+- def:
+    name: fetch
+    args: [[rel, string], [copy, string]]
+    return: string
+    body:
+      - decl: [status, string, { call: [ask, "GET", "/generic/${rel}", "", ""] }]
+      - call: [io.rename, "${g_work}/answer", "${g_work}/${copy}"]
+      - return: ["${g_work}/${copy}"]
+
+# `tar -t` of a file, entries joined by blanks.
+- def:
+    name: names
+    args: [[archive, string]]
+    return: string
+    body:
+      - decl: [argv, list<string>, ["tar", "--quoting-style=literal", "-tzf", archive]]
+      - decl: [listed, string, { call: [run, argv] }]
+      - return: [{ call: [listed.replace, "\n", " "] }]
+
+- def:
+    name: content
+    args: [[archive, string], [name, string]]
+    return: string
+    body:
+      - decl: [argv, list<string>, ["tar", "-xOzf", archive, name]]
+      - return: [{ call: [run, argv] }]
+
+# PUTs <work>/<file> to /generic/<rel>.
+- def:
+    name: store
+    args: [[source, string], [spot, string]]
+    body:
+      - decl: [status, string, { call: [ask, "PUT", "/generic/${spot}", "${g_work}/${source}", ""] }]
+      - call: [check, "PUT ${spot}", status, "201"]
+
+- def:
+    name: adding
+    body:
+      - print: ["adding (TA-01, TA-04, TA-07 to TA-09)"]
+      - decl: [rel, string, "rel/1/rel.tar.gz"]
+      - call: [store, "base.tar.gz", rel]
+      - decl: [before, string, { call: [digest, rel] }]
+      - call: [check, "POST a file", { call: [add, "${rel}/ui/icons/saw.png", "saw", ""] }, "201"]
+      - decl: [after, string, { call: [digest, rel] }]
+      - call: [says, "  sha256 is the new blob", "\"sha256\":\"${after}\""]
+      - call: [says, "  previous_sha256", "\"previous_sha256\":\"${before}\""]
+      - call: [says, "  entry", "\"entries\":7,\"entry\":{\"name\":\"ui/icons/saw.png\",\"size\":3,\"replaced\":false},\"replaced\":false"]
+      - decl: [got, string, { call: [fetch, rel, "added.tar.gz"] }]
+      - call: [check, "  the download has that sha256", { call: [hash.sha256_file, got] }, after]
+      - call: [check, "  old order, new file last", { call: [names, got] }, "map/ map/level.json overview.md ui/ ui/icons/ ui/icons/hammer.png ui/icons/saw.png"]
+      - call: [check, "  new content", { call: [content, got, "ui/icons/saw.png"] }, "saw"]
+      - call: [check, "  old content", { call: [content, got, "map/level.json"] }, "{\"level\":1}"]
+      # the old entries byte for byte
+      - call: [bytes.gunzip_file, "${g_work}/base.tar.gz", "${g_work}/base.tar"]
+      - call: [bytes.gunzip_file, got, "${g_work}/added.tar"]
+      - decl: [old, ptr<kontor.tar.Index>, { new: kontor.tar.Index }]
+      - call: [old.read, "${g_work}/base.tar"]
+      - decl: [upto, i64, { at: [old.ends, { -: [old.ends.len, 1] }] }]
+      - decl: [left, buffer<u8>, { call: [bytes.file_slice, "${g_work}/base.tar", 0, upto] }]
+      - decl: [right, buffer<u8>, { call: [bytes.file_slice, "${g_work}/added.tar", 0, upto] }]
+      - call: [check, "  old entries unchanged byte for byte", { call: [hash.sha256, right] }, { call: [hash.sha256, left] }]
+      - decl: [meta, string, { call: [io.read_file, "${g_work}/data/generic/${rel}/meta.json"] }]
+      - call: [check, "  publisher stamped", { call: [holds, meta, "admin"] }, "yes"]
+      - call: [check, "  only the spool dir in tmp", { call: [run_ls, "${g_work}/data/tmp"] }, "spool"]
+      - call: [store, "base.tar.gz", "rel/2/rel.tar.gz"]
+      - call: [check, "the same request again", { call: [add, "rel/2/rel.tar.gz/ui/icons/saw.png", "saw", ""] }, "201"]
+      - call: [check, "  gives the same sha256", { call: [digest, "rel/2/rel.tar.gz"] }, after]
+      - call: [check, "an empty file", { call: [ask, "POST", "/generic/${rel}/ui/empty.txt", "", ""] }, "201"]
+      - call: [check, "UTF-8, + and & in the name", { call: [add, "${rel}/doku/%C3%9Cber+a&b.txt", "x", ""] }, "201"]
+      - call: [says, "  name", "\"name\":\"doku/Über+a&b.txt\""]
+      - decl: [deep, string, "aaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/cccccccccccccccccccccccccccccccc/ddddddddddddddddd.txt"]
+      - call: [check, "a name over 100 bytes", { call: [add, "${rel}/${deep}", "deep", ""] }, "201"]
+      - set: [got, { call: [fetch, rel, "added.tar.gz"] }]
+      - call: [check, "  read back", { call: [content, got, deep] }, "deep"]
+      - call: [check, "  UTF-8 read back", { call: [content, got, "doku/Über+a&b.txt"] }, "x"]
+      - call: [store, "base.tar.gz", "rel/T.TGZ"]
+      - call: [check, ".TGZ, alias /api/v1/generic", { call: [ask, "POST", "/api/v1/generic/rel/T.TGZ/a.txt", "${g_work}/body", ""] }, "201"]
+
+- def:
+    name: run_ls
+    args: [[dir, string]]
+    return: string
+    body:
+      - decl: [argv, list<string>, ["ls", "-A", dir]]
+      - return: [{ call: [run, argv] }]
+
+- def:
+    name: replacing
+    body:
+      - print: ["replacing (TA-03, TA-06, TA-07)"]
+      - decl: [rel, string, "ow/1/ow.tar.gz"]
+      - call: [store, "base.tar.gz", rel]
+      - call: [check, "X-Entry-Overwrite: false -> 409", { call: [add, "${rel}/map/level.json", "new", "X-Entry-Overwrite: false"] }, "409"]
+      - call: [says, "  code", "\"entry_exists\""]
+      - call: [check, "X-Entry-Overwrite: yes -> 400", { call: [add, "${rel}/map/level.json", "new", "X-Entry-Overwrite: yes"] }, "400"]
+      - call: [says, "  code", "\"bad_overwrite\""]
+      - call: [check, "  unchanged so far", { call: [digest, rel] }, { call: [hash.sha256_file, "${g_work}/base.tar.gz"] }]
+      - call: [check, "no header replaces", { call: [add, "${rel}/map/level.json", "a longer new content", ""] }, "201"]
+      - call: [says, "  replaced, count unchanged", "\"entries\":6,\"entry\":{\"name\":\"map/level.json\",\"size\":20,\"replaced\":true},\"replaced\":true"]
+      - decl: [got, string, { call: [fetch, rel, "ow.tar.gz"] }]
+      - call: [check, "  in its old place", { call: [names, got] }, "map/ map/level.json overview.md ui/ ui/icons/ ui/icons/hammer.png"]
+      - call: [check, "  new content", { call: [content, got, "map/level.json"] }, "a longer new content"]
+      - call: [check, "  the next entry is intact", { call: [content, got, "overview.md"] }, "# overview"]
+      - call: [check, "X-Entry-Overwrite: True", { call: [add, "${rel}/overview.md", "two", "X-Entry-Overwrite: True"] }, "201"]
+      - decl: [before, string, { call: [digest, rel] }]
+      - call: [check, "a directory -> 409", { call: [add, "${rel}/ui", "x", ""] }, "409"]
+      - call: [check, "below a file -> 409", { call: [add, "${rel}/overview.md/x", "x", ""] }, "409"]
+      - call: [check, "  unchanged", { call: [digest, rel] }, before]
+      # an archive with links: never written through, never replaced
+      - call: [store, "links.tar.gz", "ow/links.tar.gz"]
+      - set: [before, { call: [digest, "ow/links.tar.gz"] }]
+      - call: [check, "a symlink is not replaced -> 409", { call: [add, "ow/links.tar.gz/etc", "x", ""] }, "409"]
+      - call: [check, "nothing below a symlink -> 409", { call: [add, "ow/links.tar.gz/etc/passwd", "x", ""] }, "409"]
+      - call: [check, "a hard link's target -> 409", { call: [add, "ow/links.tar.gz/file.txt", "x", ""] }, "409"]
+      - call: [check, "  unchanged", { call: [digest, "ow/links.tar.gz"] }, before]
+      - call: [check, "a new file beside them", { call: [add, "ow/links.tar.gz/new.txt", "x", ""] }, "201"]
+
+- def:
+    name: several
+    body:
+      - print: ["several files in one request (TA-02)"]
+      - decl: [rel, string, "many/1/many.tar.gz"]
+      - decl: [url, string, "/generic/many/1/many.tar.gz"]
+      - decl: [kind, string, "Content-Type: application/x-tar"]
+      - call: [store, "base.tar.gz", rel]
+      - call: [check, "a tar of three files", { call: [ask, "POST", url, "${g_work}/more.tar", kind] }, "201"]
+      - call: [says, "  files", "\"entries\":8,\"files\":[{\"name\":\"map/level.json\",\"size\":11,\"replaced\":true},{\"name\":\"ui/icons/axe.png\",\"size\":3,\"replaced\":false},{\"name\":\"ui/icons/pick.png\",\"size\":4,\"replaced\":false}]"]
+      - decl: [got, string, { call: [fetch, rel, "many.tar.gz"] }]
+      - call: [check, "  names", { call: [names, got] }, "map/ map/level.json overview.md ui/ ui/icons/ ui/icons/hammer.png ui/icons/axe.png ui/icons/pick.png"]
+      - call: [check, "  contents", { call: [content, got, "map/level.json"] }, "{\"level\":2}"]
+      - call: [check, "  contents", { call: [content, got, "ui/icons/pick.png"] }, "pick"]
+      - decl: [after, string, { call: [digest, rel] }]
+      - call: [store, "base.tar.gz", rel]
+      - call: [check, "the same gzip'd", { call: [ask, "POST", url, "${g_work}/more.tar.gz", kind] }, "201"]
+      - call: [check, "  gives the same archive", { call: [digest, rel] }, after]
+      - call: [check, "with overwrite false -> 409", { call: [ask, "POST", url, "${g_work}/more.tar", "${kind}\nX-Entry-Overwrite: false"] }, "409"]
+      - call: [check, "a symlink in the body -> 400", { call: [ask, "POST", url, "${g_work}/links.tar.gz", kind] }, "400"]
+      - call: [says, "  code", "\"bad_entry\""]
+      - call: [check, "../ in the body -> 400", { call: [ask, "POST", url, "${g_work}/up.tar", kind] }, "400"]
+      - call: [says, "  code", "\"bad_entry\""]
+      - call: [check, "an absolute path in the body -> 400", { call: [ask, "POST", url, "${g_work}/abs.tar", kind] }, "400"]
+      - call: [check, "a name twice in the body -> 400", { call: [ask, "POST", url, "${g_work}/twice.tar", kind] }, "400"]
+      - call: [check, "directories only -> 400", { call: [ask, "POST", url, "${g_work}/dirs.tar", kind] }, "400"]
+      - call: [check, "no tar -> 400", { call: [ask, "POST", url, "${g_work}/base/overview.md", kind] }, "400"]
+      - call: [says, "  code", "\"bad_body\""]
+      - call: [check, "no content type -> 400", { call: [ask, "POST", url, "${g_work}/more.tar", ""] }, "400"]
+      - call: [check, "  unchanged after the errors", { call: [digest, rel] }, after]
+
+- def:
+    name: wrong
+    body:
+      - print: ["errors leave the archive alone (TA-05, TA-10)"]
+      - decl: [rel, string, "bad/1/bad.tar.gz"]
+      - call: [store, "base.tar.gz", rel]
+      - decl: [before, string, { call: [digest, rel] }]
+      - decl: [paths, list<string>, ["../x", "a/../../x", "%2e%2e/x", "a/%2E%2E/x", "/abs", "%2Fabs", "a//b", "a/./b", "a%5Cb", "dir/", ""]]
+      - decl: [idx, i32, 0]
+      - while:
+          condition: { lt: [idx, paths.len] }
+          body:
+            - decl: [path, string, { at: [paths, idx] }]
+            - call: [check, "path '${path}' -> 400", { call: [add, "${rel}/${path}", "x", ""] }, "400"]
+            - call: [says, "  code", "\"bad_entry\""]
+            - set: [idx, { +: [idx, 1] }]
+      - call: [check, "no archive -> 404", { call: [add, "bad/none.tar.gz/x", "x", ""] }, "404"]
+      - call: [check, "X-Zip-Method -> 400", { call: [add, "${rel}/x", "x", "X-Zip-Method: store"] }, "400"]
+      - call: [says, "  code", "\"bad_method\""]
+      - decl: [zero, string, "0000000000000000000000000000000000000000000000000000000000000000"]
+      - call: [check, "If-Match of another archive -> 412", { call: [add, "${rel}/x", "x", "If-Match: \"${zero}\""] }, "412"]
+      - call: [check, "checksum mismatch -> 400", { call: [add, "${rel}/x", "x", "X-Checksum-Sha256: ${zero}"] }, "400"]
+      - call: [check, "  unchanged after the errors", { call: [digest, rel] }, before]
+      - call: [check, "  only the spool dir in tmp", { call: [run_ls, "${g_work}/data/tmp"] }, "spool"]
+      - call: [check, "If-Match and checksum that fit", { call: [add, "${rel}/x", "x", "If-Match: \"${before}\"\nX-Checksum-Sha256: 2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"] }, "201"]
+      - call: [store, "base/overview.md", "bad/text.tar.gz"]
+      - call: [check, "no gzip -> 422", { call: [add, "bad/text.tar.gz/x", "x", ""] }, "422"]
+      - call: [says, "  code", "\"not_targz\""]
+      - call: [store, "cut.tar.gz", "bad/cut.tar.gz"]
+      - call: [check, "cut off -> 422", { call: [add, "bad/cut.tar.gz/x", "x", ""] }, "422"]
+      - print: ["formats (TA-10)"]
+      - decl: [kinds, list<string>, ["gnu", "pax", "ustar"]]
+      - set: [idx, 0]
+      - while:
+          condition: { lt: [idx, kinds.len] }
+          body:
+            - decl: [kind, string, { at: [kinds, idx] }]
+            - call: [store, "${kind}.tar.gz", "fmt/${kind}.tar.gz"]
+            - call: [check, "${kind}: a long name is replaced", { call: [add, "fmt/${kind}.tar.gz/${long_name}", "changed", ""] }, "201"]
+            - call: [says, "  replaced", "\"replaced\":true}"]
+            - decl: [got, string, { call: [fetch, "fmt/${kind}.tar.gz", "fmt.tar.gz"] }]
+            - call: [check, "  one entry of that name", { call: [names, got] }, "long/ long/${long_dir}/ ${long_name} long/z.txt"]
+            - call: [check, "  content", { call: [content, got, long_name] }, "changed"]
+            - call: [check, "  its neighbour", { call: [content, got, "long/z.txt"] }, "last"]
+            - set: [idx, { +: [idx, 1] }]
+
+- decl: [long_dir, string, "ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"]
+- decl: [long_name, string, "long/ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff.txt"]
+
+- def:
+    name: rights
+    body:
+      - print: ["rights (TA-01)"]
+      - decl: [rel, string, "bad/1/bad.tar.gz"]
+      - decl: [admin, string, g_auth]
+      - call: [put, "rd.json", "{\"name\":\"rd\",\"password\":\"rd-pass-1\",\"roles\":[\"reader\"]}"]
+      - call: [put, "wr.json", "{\"name\":\"wr\",\"password\":\"wr-pass-1\",\"roles\":[\"writer@generic/bad\"]}"]
+      - call: [check, "create reader", { call: [ask, "POST", "/api/v1/users", "${g_work}/rd.json", ""] }, "201"]
+      - call: [check, "create scoped writer", { call: [ask, "POST", "/api/v1/users", "${g_work}/wr.json", ""] }, "201"]
+      - set: [g_auth, ""]
+      - call: [check, "anonymous -> 401", { call: [add, "${rel}/y", "x", ""] }, "401"]
+      - set: [g_auth, "Basic cmQ6cmQtcGFzcy0x"]
+      - call: [check, "reader -> 403", { call: [add, "${rel}/y", "x", ""] }, "403"]
+      - set: [g_auth, "Basic d3I6d3ItcGFzcy0x"]
+      - call: [check, "scoped writer -> 201", { call: [add, "${rel}/y", "x", ""] }, "201"]
+      - call: [check, "outside the scope -> 403", { call: [add, "ow/1/ow.tar.gz/y", "x", ""] }, "403"]
+      - set: [g_auth, admin]
+
+# aiml <args> for the scratch venv, with the token in the environment.
+- def:
+    name: venv_cmd
+    args: [[token, string], [words, string]]
+    return: string
+    body:
+      - decl: [argv, list<string>, ["env", "AIML_VENV=${g_work}/venv", "KONTOR_TOKEN=${token}", g_aiml, "venv"]]
+      - decl: [more, list<string>, { call: [words.split, " "] }]
+      - decl: [idx, i32, 0]
+      - while:
+          condition: { lt: [idx, more.len] }
+          body:
+            - call: [argv.push, { at: [more, idx] }]
+            - set: [idx, { +: [idx, 1] }]
+      - return: [{ call: [run, argv] }]
+
+- def:
+    name: installing
+    args: [[token, string]]
+    body:
+      - print: ["round trip with aiml venv asset (TA-11)"]
+      - decl: [made, string, { call: [venv_cmd, token, "create ${g_work}/venv"] }]
+      - call: [check, "scratch venv", { call: [holds, made, "/venv/env"] }, "yes"]
+      - decl: [said, string, { call: [venv_cmd, token, "asset publish test_pkg --version 1.0 --path ${g_work}/base --kontor ${g_base}"] }]
+      - call: [check, "asset publish", { call: [said.substr, 0, 22] }, "published test_pkg 1.0"]
+      - decl: [rel, string, "test_pkg/1.0/test_pkg.tar.gz"]
+      - decl: [get, string, "asset install test_pkg --version 1.0 --kontor ${g_base}"]
+      - decl: [home, string, "${g_work}/venv/assets/test_pkg"]
+      - set: [said, { call: [venv_cmd, token, get] }]
+      - call: [check, "install as published", { call: [said.substr, 0, 31] }, "installed test_pkg 1.0 (3 files"]
+      - call: [check, "add a file", { call: [add, "${rel}/ui/icons/saw.png", "saw", ""] }, "201"]
+      - call: [check, "replace a file", { call: [add, "${rel}/map/level.json", "{\"level\":9}", ""] }, "201"]
+      - call: [check, "add a tar", { call: [ask, "POST", "/generic/${rel}", "${g_work}/icons.tar", "Content-Type: application/x-tar"] }, "201"]
+      - set: [said, { call: [venv_cmd, token, get] }]
+      - call: [check, "install the extended one", { call: [said.substr, 0, 29] }, "updated test_pkg 1.0 (6 files"]
+      - call: [check, "  the added file", { call: [io.read_file, "${home}/ui/icons/saw.png"] }, "saw"]
+      - call: [check, "  the replaced file", { call: [io.read_file, "${home}/map/level.json"] }, "{\"level\":9}"]
+      - call: [check, "  a file of the tar", { call: [io.read_file, "${home}/ui/icons/pick.png"] }, "pick"]
+      - call: [check, "  a file from before", { call: [io.read_file, "${home}/ui/icons/hammer.png"] }, "hammer"]
+      - decl: [record, string, { call: [io.read_file, "${g_work}/venv/lib/aiml/aiml.assets.json"] }]
+      - decl: [now, string, { call: [digest, rel] }]
+      - call: [check, "  its digest is recorded", { call: [holds, record, now] }, "yes"]
+
+# tar with --sort, fixed owner and time, of `names` in <work>/<dir>.
+- def:
+    name: pack
+    args: [[out, string], [dir, string], [opts, string], [what, string]]
+    body:
+      - decl: [argv, list<string>, ["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "-C", "${g_work}/${dir}", "-caf", "${g_work}/${out}"]]
+      - decl: [all, string, "${opts} ${what}"]
+      - decl: [words, list<string>, { call: [all.split, " "] }]
+      - decl: [idx, i32, 0]
+      - while:
+          condition: { lt: [idx, words.len] }
+          body:
+            - decl: [word, string, { at: [words, idx] }]
+            - if: { condition: { gt: [word.len, 0] }, then: [{ call: [argv.push, word] }] }
+            - set: [idx, { +: [idx, 1] }]
+      - decl: [said, string, { call: [run, argv] }]
+      - if: { condition: { gt: [said.len, 0] }, then: [{ call: [check, "pack ${out}", said, ""] }] }
+
+- def:
+    name: fixtures
+    body:
+      - call: [put, "base/overview.md", "# overview"]
+      - call: [put, "base/map/level.json", "{\"level\":1}"]
+      - call: [put, "base/ui/icons/hammer.png", "hammer"]
+      - call: [pack, "base.tar.gz", "base", "", "map overview.md ui"]
+      - call: [put, "more/map/level.json", "{\"level\":2}"]
+      - call: [put, "more/ui/icons/axe.png", "axe"]
+      - call: [put, "more/ui/icons/pick.png", "pick"]
+      - call: [pack, "more.tar", "more", "", "."]
+      - call: [pack, "more.tar.gz", "more", "", "."]
+      - call: [pack, "icons.tar", "more", "", "ui"]
+      - call: [pack, "dirs.tar", "more", "--no-recursion", "map ui"]
+      - call: [pack, "up.tar", "more", "-P --transform=s,^map,../map,", "map/level.json"]
+      - call: [pack, "abs.tar", "more", "-P --transform=s,^map,/map,", "map/level.json"]
+      - call: [pack, "twice.tar", "more", "--hard-dereference", "map/level.json map/level.json"]
+      - call: [put, "links/file.txt", "file"]
+      - decl: [soft, list<string>, ["ln", "-s", "/etc", "${g_work}/links/etc"]]
+      - call: [run, soft]
+      - decl: [hard, list<string>, ["ln", "${g_work}/links/file.txt", "${g_work}/links/hard.txt"]]
+      - call: [run, hard]
+      - call: [pack, "links.tar.gz", "links", "", "etc file.txt hard.txt"]
+      - call: [put, "fmt/${long_name}", "first"]
+      - call: [put, "fmt/long/z.txt", "last"]
+      - call: [pack, "gnu.tar.gz", "fmt", "--format=gnu", "long"]
+      - call: [pack, "pax.tar.gz", "fmt", "--format=pax", "long"]
+      - call: [pack, "ustar.tar.gz", "fmt", "--format=ustar", "long"]
+      - decl: [whole, i64, { call: [io.file_size, "${g_work}/base.tar.gz"] }]
+      - call: [bytes.copy_range, "${g_work}/base.tar.gz", 0, { -: [whole, 40] }, "${g_work}/cut.tar.gz"]
+
+- def:
+    name: setting
+    args: [[name, string], [other, string]]
+    return: string
+    body:
+      - decl: [envm, map<string:string>, sys.env]
+      - if: { condition: { not: [{ call: [envm.has, name] }] }, then: [{ return: [other] }] }
+      - decl: [val, string, { call: [envm.get, name] }]
+      - if: { condition: { eq: [val.len, 0] }, then: [{ return: [other] }] }
+      - return: [val]
+
+- def:
+    name: main
+    static_off: ["str_cmp"]
+    return: i32
+    body:
+      - set: [g_aiml, { call: [setting, "AIML_BIN", "aiml"] }]
+      - decl: [port, string, { call: [setting, "PORT", "18099"] }]
+      - decl: [built, string, { call: [setting, "KONTOR_BIN", ""] }]
+      - set: [g_base, "http://127.0.0.1:${port}"]
+      - decl: [tmp, string, { call: [setting, "TMPDIR", "/tmp"] }]
+      - set: [g_work, "${tmp}/kontor-targz-${{ call: [math.random_hex, 8] }}"]
+      - call: [io.mkdir_all, "${g_work}/data"]
+      - call: [fixtures]
+      - decl: [token, string, { call: [math.random_hex, 64] }]
+      - set: [g_auth, "Bearer ${token}"]
+      - decl: [argv, list<string>, ["env", "KONTOR_ADMIN_TOKEN=${token}"]]
+      - if:
+          condition: { gt: [built.len, 0] }
+          then:
+            - call: [argv.push, built]
+          else:
+            - call: [argv.push, g_aiml]
+            - call: [argv.push, "kontor.aiml"]
+            - call: [argv.push, "--"]
+      - call: [argv.push, port]
+      - call: [argv.push, "${g_work}/data"]
+      - decl: [srv, process, { call: [sys.exe, argv, { stdout: "${g_work}/server.log", stderr: "${g_work}/server.err" }] }]
+      - decl: [health, string, ""]
+      - decl: [tries, i32, 0]
+      - while:
+          condition: { and: [{ lt: [tries, 300] }, { neq: [health, "200"] }] }
+          body:
+            - call: [time.sleep_ms, 200]
+            - set: [health, { call: [ask, "GET", "/api/health", "", ""] }]
+            - set: [tries, { +: [tries, 1] }]
+      - call: [check, "health", health, "200"]
+      - if:
+          condition: { eq: [health, "200"] }
+          then:
+            - call: [adding]
+            - call: [replacing]
+            - call: [several]
+            - call: [wrong]
+            - call: [rights]
+            - call: [installing, token]
+      - call: [srv.kill]
+      - call: [srv.wait]
+      - print: ["targz_append: ${g_passes} passed, ${g_fails} failed"]
+      - if:
+          condition: { eq: [g_fails, 0] }
+          then:
+            - call: [io.remove_all, g_work]
+          else:
+            - print: ["  files and server log: ${g_work}"]
+            - return: [1]
+      - return: [0]

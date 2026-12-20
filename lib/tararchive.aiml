@@ -1,0 +1,588 @@
+# kontor.tar — reading a tar's structure and writing it anew with files added
+# or replaced (doc/spec/targz_append.md TA-06 to TA-10).
+#
+# Contents are never loaded: the index holds where each entry lies, and every
+# entry that stays is copied as it is, with its long-name and pax records.
+
+- namespace: kontor.tar
+
+# ── fields ───────────────────────────────────────────────────────────────────
+# A tar number: octal digits between blanks/NULs, or base-256 (first bit set);
+# -1 when it is neither.
+- def:
+    name: number
+    args: [[buf, buffer<u8>], [off, i64], [width, i64]]
+    return: i64
+    body:
+      - decl: [first, i64, { call: [bytes.u8, buf, off] }]
+      - decl: [value, i64, 0]
+      - decl: [pos, i64, 0]
+      - if:
+          condition: { ge: [first, 128] }
+          then:
+            # only the plain positive form 0x80; more than 2^55 is no size
+            - if: { condition: { neq: [first, 128] }, then: [{ return: [-1] }] }
+            - set: [pos, 1]
+            - while:
+                condition: { lt: [pos, width] }
+                body:
+                  - if: { condition: { gt: [value, 140737488355327] }, then: [{ return: [-1] }] }
+                  - set: [value, { +: [{ "*": [value, 256] }, { call: [bytes.u8, buf, { +: [off, pos] }] }] }]
+                  - set: [pos, { +: [pos, 1] }]
+            - return: [value]
+      - decl: [state, i32, 0]   # 0 before, 1 in, 2 after the digits
+      - while:
+          condition: { lt: [pos, width] }
+          body:
+            - decl: [chr, i64, { call: [bytes.u8, buf, { +: [off, pos] }] }]
+            - set: [pos, { +: [pos, 1] }]
+            - if:
+                condition: { or: [{ eq: [chr, 32] }, { eq: [chr, 0] }] }
+                then:
+                  - if: { condition: { eq: [state, 1] }, then: [{ set: [state, 2] }] }
+                else:
+                  - if: { condition: { or: [{ lt: [chr, 48] }, { gt: [chr, 55] }, { eq: [state, 2] }] }, then: [{ return: [-1] }] }
+                  - set: [state, 1]
+                  - set: [value, { +: [{ "*": [value, 8] }, { -: [chr, 48] }] }]
+      - return: [value]
+
+# `value` as `width` octal digits.
+- def:
+    name: octal
+    args: [[value, i64], [width, i32]]
+    return: string
+    body:
+      - decl: [text, string, ""]
+      - decl: [rest, i64, value]
+      - while:
+          condition: { lt: [text.len, width] }
+          body:
+            - decl: [digit, i64, { "%": [rest, 8] }]
+            - set: [text, "${digit}${text}"]
+            - set: [rest, { /: [rest, 8] }]
+      - return: [text]
+
+- def:
+    name: zeros
+    args: [[count, i64]]
+    return: buffer<u8>
+    body:
+      - decl: [hex, string, ""]
+      - decl: [left, i64, count]
+      - while:
+          condition: { gt: [left, 0] }
+          body:
+            - set: [hex, "${hex}00"]
+            - set: [left, { -: [left, 1] }]
+      - return: [{ call: [bytes.from_hex, hex] }]
+
+# Sum of a header's 512 bytes with the checksum field taken as blanks.
+- def:
+    name: checksum
+    args: [[hdr, buffer<u8>]]
+    return: i64
+    body:
+      - decl: [sum, i64, 256]
+      - decl: [idx, i64, 0]
+      - while:
+          condition: { lt: [idx, 512] }
+          body:
+            - if:
+                condition: { or: [{ lt: [idx, 148] }, { ge: [idx, 156] }] }
+                then:
+                  - set: [sum, { +: [sum, { call: [bytes.u8, hdr, idx] }] }]
+            - set: [idx, { +: [idx, 1] }]
+      - return: [sum]
+
+# `size` rounded up to whole blocks.
+- def:
+    name: padded
+    args: [[size, i64]]
+    return: i64
+    body:
+      - return: [{ "*": [{ /: [{ +: [size, 511] }, 512] }, 512] }]
+
+# The name without leading "./" and trailing "/" ("." and "./" give "").
+- def:
+    name: plain_name
+    static_off: ["str_cmp"]
+    args: [[raw, string]]
+    return: string
+    body:
+      - decl: [name, string, raw]
+      - while:
+          condition: { eq: [{ call: [name.starts_with, "./"] }, 1] }
+          body:
+            - set: [name, { call: [name.substr, 2] }]
+      - while:
+          condition: { and: [{ gt: [name.len, 1] }, { eq: [{ call: [name.ends_with, "/"] }, 1] }] }
+          body:
+            - set: [name, { call: [name.substr, 0, { -: [name.len, 1] }] }]
+      - if: { condition: { eq: [name, "."] }, then: [{ return: [""] }] }
+      - return: [name]
+
+# ── reading ──────────────────────────────────────────────────────────────────
+# Where everything lies in a tar.  One position in the lists per entry.
+- class:
+    name: Index
+    members:
+      - [status, string, "", { access: public }]      # "" ok | damaged | unsupported
+      - [names, list<string>, null, { access: public }]
+      - [links, list<string>, null, { access: public }]   # target of a hard link, else ""
+      - [flags, list<i64>, null, { access: public }]      # type flag; 53 for every directory, 48 for every file
+      - [starts, list<i64>, null, { access: public }]     # first byte, with its L/K/x records
+      - [datas, list<i64>, null, { access: public }]      # content
+      - [sizes, list<i64>, null, { access: public }]
+      - [modes, list<i64>, null, { access: public }]
+      - [ends, list<i64>, null, { access: public }]       # first byte after it
+      - [count, i64, 0, { access: public }]               # entries without global pax headers
+      - [long_name, string, ""]
+      - [long_link, string, ""]
+      - [pax_size, i64, -1]
+    methods:
+      # Takes path, linkpath and size from pax records.  0 ok, 1 damaged.
+      - def:
+          name: pax
+          static_off: ["str_cmp"]
+          args: [[recs, buffer<u8>], [global, i32]]
+          return: i32
+          body:
+            - decl: [pos, i64, 0]
+            - while:
+                condition: { lt: [pos, recs.len] }
+                body:
+                  - decl: [blank, i64, { call: [bytes.find, recs, 32, pos] }]
+                  - if: { condition: { or: [{ le: [blank, pos] }, { gt: [{ -: [blank, pos] }, 10] }] }, then: [{ return: [1] }] }
+                  - decl: [total, i64, 0]
+                  - decl: [cur, i64, pos]
+                  - while:
+                      condition: { lt: [cur, blank] }
+                      body:
+                        - decl: [dig, i64, { call: [bytes.u8, recs, cur] }]
+                        - if: { condition: { or: [{ lt: [dig, 48] }, { gt: [dig, 57] }] }, then: [{ return: [1] }] }
+                        - set: [total, { +: [{ "*": [total, 10] }, { -: [dig, 48] }] }]
+                        - set: [cur, { +: [cur, 1] }]
+                  - decl: [stop, i64, { +: [pos, total] }]
+                  - decl: [equals, i64, { call: [bytes.find, recs, 61, blank] }]
+                  - if: { condition: { or: [{ gt: [stop, recs.len] }, { lt: [equals, 0] }, { ge: [equals, stop] }] }, then: [{ return: [1] }] }
+                  - decl: [key, string, { call: [bytes.text, recs, { +: [blank, 1] }, { -: [{ -: [equals, blank] }, 1] }] }]
+                  - decl: [vlen, i64, { -: [{ -: [stop, equals] }, 2] }]
+                  - if: { condition: { lt: [vlen, 0] }, then: [{ return: [1] }] }
+                  - if:
+                      condition: { or: [{ eq: [key, "path"] }, { eq: [key, "linkpath"] }, { eq: [key, "size"] }, { eq: [{ call: [key.starts_with, "GNU.sparse."] }, 1] }] }
+                      then:
+                        - if:
+                            condition: { or: [{ eq: [global, 1] }, { eq: [{ call: [key.starts_with, "GNU.sparse."] }, 1] }] }
+                            then:
+                              - set: [<.status, "unsupported"]
+                              - return: [0]
+                        - decl: [val, string, { call: [bytes.text, recs, { +: [equals, 1] }, vlen] }]
+                        - if: { condition: { eq: [key, "path"] }, then: [{ set: [<.long_name, val] }] }
+                        - if: { condition: { eq: [key, "linkpath"] }, then: [{ set: [<.long_link, val] }] }
+                        - if:
+                            condition: { eq: [key, "size"] }
+                            then:
+                              - decl: [num, i64, 0]
+                              - set: [cur, { +: [equals, 1] }]
+                              - if: { condition: { or: [{ eq: [vlen, 0] }, { gt: [vlen, 15] }] }, then: [{ return: [1] }] }
+                              - while:
+                                  condition: { lt: [cur, { -: [stop, 1] }] }
+                                  body:
+                                    - decl: [sdig, i64, { call: [bytes.u8, recs, cur] }]
+                                    - if: { condition: { or: [{ lt: [sdig, 48] }, { gt: [sdig, 57] }] }, then: [{ return: [1] }] }
+                                    - set: [num, { +: [{ "*": [num, 10] }, { -: [sdig, 48] }] }]
+                                    - set: [cur, { +: [cur, 1] }]
+                              - set: [<.pax_size, num]
+                  - set: [pos, stop]
+            - return: [0]
+
+      # Reads the structure of the tar at `path`; `status` says how it went.
+      - def:
+          name: read
+          access: public
+          static_off: ["str_cmp"]
+          args: [[path, string]]
+          body:
+            - set: [<.status, "damaged"]
+            - decl: [total, i64, { call: [io.file_size, path] }]
+            - if: { condition: { lt: [total, 512] }, then: [{ return: [] }] }
+            - decl: [pos, i64, 0]
+            - decl: [begin, i64, -1]
+            - while:
+                condition: { lt: [pos, total] }
+                body:
+                  - decl: [hdr, buffer<u8>, { call: [bytes.file_slice, path, pos, 512] }]
+                  - if: { condition: { neq: [hdr.len, 512] }, then: [{ return: [] }] }
+                  - decl: [sum, i64, { call: [kontor.tar.checksum, hdr] }]
+                  - decl: [said, i64, { call: [kontor.tar.number, hdr, 148, 8] }]
+                  - if:
+                      condition: { and: [{ eq: [sum, 256] }, { eq: [said, 0] }] }
+                      then:
+                        # a zero block: the end mark, unless records wait for their entry
+                        - if: { condition: { lt: [begin, 0] }, then: [{ set: [<.status, ""] }] }
+                        - return: []
+                  - decl: [size, i64, { call: [kontor.tar.number, hdr, 124, 12] }]
+                  - if: { condition: { or: [{ neq: [sum, said] }, { lt: [size, 0] }] }, then: [{ return: [] }] }
+                  - decl: [flag, i64, { call: [bytes.u8, hdr, 156] }]
+                  - decl: [data, i64, { +: [pos, 512] }]
+                  - decl: [fresh, i32, 0]
+                  - if: { condition: { lt: [begin, 0] }, then: [{ set: [begin, pos] }, { set: [fresh, 1] }] }
+                  - if:
+                      # K, L, g, x: records for the next entry (g: for all)
+                      condition: { or: [{ eq: [flag, 75] }, { eq: [flag, 76] }, { eq: [flag, 103] }, { eq: [flag, 120] }] }
+                      then:
+                        - if: { condition: { or: [{ gt: [size, 1048576] }, { gt: [{ +: [data, { call: [kontor.tar.padded, size] }] }, total] }] }, then: [{ return: [] }] }
+                        - decl: [recs, buffer<u8>, { call: [bytes.file_slice, path, data, size] }]
+                        - if: { condition: { eq: [flag, 75] }, then: [{ set: [<.long_link, { call: [bytes.text, recs] }] }] }
+                        - if: { condition: { eq: [flag, 76] }, then: [{ set: [<.long_name, { call: [bytes.text, recs] }] }] }
+                        - if:
+                            condition: { ge: [flag, 103] }
+                            then:
+                              - decl: [global, i32, 0]
+                              - if: { condition: { eq: [flag, 103] }, then: [{ set: [global, 1] }] }
+                              - if: { condition: { neq: [{ call: [<.pax, recs, global] }, 0] }, then: [{ return: [] }] }
+                              - if: { condition: { eq: [<.status, "unsupported"] }, then: [{ return: [] }] }
+                        - set: [pos, { +: [data, { call: [kontor.tar.padded, size] }] }]
+                        # a global header stands for itself
+                        - if:
+                            condition: { and: [{ eq: [flag, 103] }, { eq: [fresh, 1] }] }
+                            then:
+                              - call: [<.add, "", "", [103, begin, data, size, 0, pos]]
+                              - set: [begin, -1]
+                      else:
+                        # 0 (or NUL, 7) file, 1 hard link, 2 symlink, 3 4 devices, 5 directory, 6 fifo
+                        - if:
+                            condition: { and: [{ neq: [flag, 0] }, { or: [{ lt: [flag, 48] }, { gt: [flag, 55] }] }] }
+                            then:
+                              - set: [<.status, "unsupported"]
+                              - return: []
+                        - if: { condition: { or: [{ eq: [flag, 0] }, { eq: [flag, 55] }] }, then: [{ set: [flag, 48] }] }
+                        - if: { condition: { ge: [<.pax_size, 0] }, then: [{ set: [size, <.pax_size] }] }
+                        - if:
+                            condition: { and: [{ eq: [flag, 49] }, { gt: [size, 0] }] }
+                            then:
+                              - set: [<.status, "unsupported"]
+                              - return: []
+                        - if: { condition: { gt: [flag, 49] }, then: [{ set: [size, 0] }] }
+                        - decl: [name, string, <.long_name]
+                        - if:
+                            condition: { eq: [name.len, 0] }
+                            then:
+                              - set: [name, { call: [bytes.text, hdr, 0, 100] }]
+                              # ustar\0 only: in GNU's own format these bytes are something else
+                              - if:
+                                  condition: { and: [{ eq: [{ call: [bytes.text, hdr, 257, 6] }, "ustar"] }, { gt: [{ call: [bytes.u8, hdr, 345] }, 0] }] }
+                                  then:
+                                    - decl: [prefix, string, { call: [bytes.text, hdr, 345, 155] }]
+                                    - set: [name, "${prefix}/${name}"]
+                        - if: { condition: { and: [{ eq: [flag, 48] }, { eq: [{ call: [name.ends_with, "/"] }, 1] }] }, then: [{ set: [flag, 53] }] }
+                        - decl: [link, string, ""]
+                        - if:
+                            condition: { eq: [flag, 49] }
+                            then:
+                              - set: [link, <.long_link]
+                              - if: { condition: { eq: [link.len, 0] }, then: [{ set: [link, { call: [bytes.text, hdr, 157, 100] }] }] }
+                        - decl: [mode, i64, { call: [kontor.tar.number, hdr, 100, 8] }]
+                        - if: { condition: { lt: [mode, 0] }, then: [{ return: [] }] }
+                        - decl: [perms, i64, { band: [mode, 511] }]
+                        - set: [pos, { +: [data, { call: [kontor.tar.padded, size] }] }]
+                        - if: { condition: { gt: [pos, total] }, then: [{ return: [] }] }
+                        - call: [<.add, { call: [kontor.tar.plain_name, name] }, { call: [kontor.tar.plain_name, link] }, [flag, begin, data, size, perms, pos]]
+                        - set: [<.count, { +: [<.count, 1] }]
+                        - set: [begin, -1]
+                        - set: [<.long_name, ""]
+                        - set: [<.long_link, ""]
+                        - set: [<.pax_size, -1]
+            # no end mark: fine when the last entry is whole
+            - if: { condition: { lt: [begin, 0] }, then: [{ set: [<.status, ""] }] }
+
+      # `spot`: flag, start, content, size, mode, end.
+      - def:
+          name: add
+          args: [[name, string], [link, string], [spot, list<i64>]]
+          body:
+            - call: [<.names.push, name]
+            - call: [<.links.push, link]
+            - call: [<.flags.push, { at: [spot, 0] }]
+            - call: [<.starts.push, { at: [spot, 1] }]
+            - call: [<.datas.push, { at: [spot, 2] }]
+            - call: [<.sizes.push, { at: [spot, 3] }]
+            - call: [<.modes.push, { at: [spot, 4] }]
+            - call: [<.ends.push, { at: [spot, 5] }]
+
+# ── the files to add ─────────────────────────────────────────────────────────
+# Files in `source` (the request body, or its tar): name, place, mode.
+- class:
+    name: Additions
+    members:
+      - [source, string, "", { access: public }]
+      - [names, list<string>, null, { access: public }]
+      - [offs, list<i64>, null, { access: public }]
+      - [sizes, list<i64>, null, { access: public }]
+      - [modes, list<i64>, null, { access: public }]
+      - [replaces, list<i64>, null, { access: public }]   # Index position it replaces, -1 none (Plan)
+    methods:
+      - def:
+          name: add
+          access: public
+          args: [[name, string], [off, i64], [size, i64], [mode, i64]]
+          body:
+            - call: [<.names.push, name]
+            - call: [<.offs.push, off]
+            - call: [<.sizes.push, size]
+            - call: [<.modes.push, mode]
+            - call: [<.replaces.push, -1]
+
+# Every directory a name lies in ("a/b/c" → "a", "a/b").
+- def:
+    name: parents
+    args: [[name, string]]
+    return: list<string>
+    body:
+      - decl: [found, list<string>]
+      - decl: [segs, list<string>, { call: [name.split, "/"] }]
+      - decl: [path, string, ""]
+      - decl: [idx, i32, 0]
+      - while:
+          condition: { lt: [idx, { -: [segs.len, 1] }] }
+          body:
+            - decl: [seg, string, { at: [segs, idx] }]
+            - if:
+                condition: { eq: [idx, 0] }
+                then:
+                  - set: [path, seg]
+                else:
+                  - set: [path, "${path}/${seg}"]
+            - call: [found.push, path]
+            - set: [idx, { +: [idx, 1] }]
+      - return: [found]
+
+# The first name that comes twice in `adds` or is a directory of another one
+# (TA-02); "" if none.
+- def:
+    name: clash
+    args: [[adds, ref<kontor.tar.Additions>]]
+    return: string
+    body:
+      - decl: [seen, map<string:i32>]
+      - decl: [idx, i32, 0]
+      - while:
+          condition: { lt: [idx, adds.names.len] }
+          body:
+            - decl: [name, string, { at: [adds.names, idx] }]
+            - if: { condition: { call: [seen.has, name] }, then: [{ return: [name] }] }
+            - call: [seen.set, name, 1]
+            - set: [idx, { +: [idx, 1] }]
+      - set: [idx, 0]
+      - while:
+          condition: { lt: [idx, adds.names.len] }
+          body:
+            - decl: [above, list<string>, { call: [kontor.tar.parents, { at: [adds.names, idx] }] }]
+            - decl: [lvl, i32, 0]
+            - while:
+                condition: { lt: [lvl, above.len] }
+                body:
+                  - decl: [dir, string, { at: [above, lvl] }]
+                  - if: { condition: { call: [seen.has, dir] }, then: [{ return: [dir] }] }
+                  - set: [lvl, { +: [lvl, 1] }]
+            - set: [idx, { +: [idx, 1] }]
+      - return: [""]
+
+# Decides for every addition whether it is new or replaces an entry, and fills
+# `adds.replaces`.  Returns the first name that is taken (TA-06), "" if none.
+- def:
+    name: plan
+    args: [[old, ref<kontor.tar.Index>], [adds, ref<kontor.tar.Additions>], [overwrite, i32]]
+    return: string
+    body:
+      - decl: [spots, map<string:i32>]     # name → position
+      - decl: [fixed, map<string:i32>]     # not replaceable: no file, there twice, or a hard link's target
+      - decl: [dirs, map<string:i32>]      # a directory, with or without an entry
+      - decl: [idx, i32, 0]
+      - while:
+          condition: { lt: [idx, old.names.len] }
+          body:
+            - decl: [name, string, { at: [old.names, idx] }]
+            - decl: [flag, i64, { at: [old.flags, idx] }]
+            - if:
+                condition: { gt: [name.len, 0] }
+                then:
+                  - if: { condition: { or: [{ neq: [flag, 48] }, { call: [spots.has, name] }] }, then: [{ call: [fixed.set, name, 1] }] }
+                  - if: { condition: { eq: [flag, 53] }, then: [{ call: [dirs.set, name, 1] }] }
+                  - decl: [link, string, { at: [old.links, idx] }]
+                  - if: { condition: { gt: [link.len, 0] }, then: [{ call: [fixed.set, link, 1] }] }
+                  - call: [spots.set, name, idx]
+                  - decl: [above, list<string>, { call: [kontor.tar.parents, name] }]
+                  - decl: [lvl, i32, 0]
+                  - while:
+                      condition: { lt: [lvl, above.len] }
+                      body:
+                        - call: [dirs.set, { at: [above, lvl] }, 1]
+                        - set: [lvl, { +: [lvl, 1] }]
+            - set: [idx, { +: [idx, 1] }]
+      - set: [idx, 0]
+      - while:
+          condition: { lt: [idx, adds.names.len] }
+          body:
+            - decl: [want, string, { at: [adds.names, idx] }]
+            - if: { condition: { call: [dirs.has, want] }, then: [{ return: [want] }] }
+            - if:
+                condition: { call: [spots.has, want] }
+                then:
+                  - if: { condition: { or: [{ eq: [overwrite, 0] }, { call: [fixed.has, want] }] }, then: [{ return: [want] }] }
+                  - decl: [spot, i64, { call: [spots.get, want] }]
+                  - idx: [adds.replaces, idx, spot]
+            - decl: [over, list<string>, { call: [kontor.tar.parents, want] }]
+            - decl: [depth, i32, 0]
+            - while:
+                condition: { lt: [depth, over.len] }
+                body:
+                  # a file or link where a directory is needed
+                  - decl: [dir, string, { at: [over, depth] }]
+                  - if:
+                      condition: { call: [spots.has, dir] }
+                      then:
+                        - if: { condition: { not: [{ call: [dirs.has, dir] }] }, then: [{ return: [want] }] }
+                        - decl: [at_dir, i32, { call: [spots.get, dir] }]
+                        - if: { condition: { neq: [{ at: [old.flags, at_dir] }, 53] }, then: [{ return: [want] }] }
+                  - set: [depth, { +: [depth, 1] }]
+            - set: [idx, { +: [idx, 1] }]
+      - return: [""]
+
+# ── writing ──────────────────────────────────────────────────────────────────
+# The header of a regular file or pax record block (TA-08).
+- def:
+    name: header
+    args: [[name, string], [size, i64], [mode, i64], [flag, i64]]
+    return: buffer<u8>
+    body:
+      - decl: [raw, buffer<u8>, { call: [bytes.from_string, name] }]
+      - if: { condition: { gt: [raw.len, 100] }, then: [{ set: [raw, { call: [bytes.slice, raw, 0, 100] }] }] }
+      - decl: [front, buffer<u8>, { call: [bytes.concat, raw, { call: [kontor.tar.zeros, { -: [100, raw.len] }] }] }]
+      - decl: [mode_txt, string, { call: [kontor.tar.octal, mode, 7] }]
+      - decl: [size_txt, string, { call: [kontor.tar.octal, size, 11] }]
+      - decl: [nul, buffer<u8>, { call: [bytes.from_u8, 0] }]
+      # mode, uid 0, gid 0, size, mtime 0
+      - set: [front, { call: [bytes.concat, front, { call: [bytes.from_string, mode_txt] }] }]
+      - set: [front, { call: [bytes.concat, front, nul] }]
+      - set: [front, { call: [bytes.concat, front, { call: [bytes.from_hex, "30303030303030003030303030303000"] }] }]
+      - set: [front, { call: [bytes.concat, front, { call: [bytes.from_string, size_txt] }] }]
+      - set: [front, { call: [bytes.concat, front, { call: [bytes.from_hex, "00303030303030303030303000"] }] }]
+      # flag, no link, "ustar\0" "00", no names, devices 0, no prefix
+      - decl: [back, buffer<u8>, { call: [bytes.concat, { call: [bytes.from_u8, flag] }, { call: [kontor.tar.zeros, 100] }] }]
+      - set: [back, { call: [bytes.concat, back, { call: [bytes.from_hex, "7573746172003030"] }] }]
+      - set: [back, { call: [bytes.concat, back, { call: [kontor.tar.zeros, 64] }] }]
+      - set: [back, { call: [bytes.concat, back, { call: [bytes.from_hex, "30303030303030003030303030303000"] }] }]
+      - set: [back, { call: [bytes.concat, back, { call: [kontor.tar.zeros, 167] }] }]
+      - decl: [blank, buffer<u8>, { call: [bytes.concat, front, { call: [bytes.from_string, "        "] }] }]
+      - set: [blank, { call: [bytes.concat, blank, back] }]
+      - decl: [sum_txt, string, { call: [kontor.tar.octal, { call: [kontor.tar.checksum, blank] }, 6] }]
+      - set: [front, { call: [bytes.concat, front, { call: [bytes.from_string, sum_txt] }] }]
+      - set: [front, { call: [bytes.concat, front, { call: [bytes.from_hex, "0020"] }] }]
+      - return: [{ call: [bytes.concat, front, back] }]
+
+# One pax record "<length> path=<name>\n"; the length counts itself.
+- def:
+    name: pax_path
+    args: [[name, string]]
+    return: buffer<u8>
+    body:
+      - decl: [raw, buffer<u8>, { call: [bytes.from_string, name] }]
+      - decl: [rest, i64, { +: [raw.len, 7] }]   # " path=" and "\n"
+      - decl: [total, i64, rest]
+      - decl: [digits, string, "${total}"]
+      - while:
+          condition: { neq: [{ +: [rest, digits.len] }, total] }
+          body:
+            - set: [total, { +: [rest, digits.len] }]
+            - set: [digits, "${total}"]
+      - decl: [rec, buffer<u8>, { call: [bytes.concat, { call: [bytes.from_string, "${digits} path="] }, raw] }]
+      - return: [{ call: [bytes.concat, rec, { call: [bytes.from_u8, 10] }] }]
+
+# Appends one added file to the tar `dst`.  0 ok, 1 write error.
+- def:
+    name: put_file
+    args: [[adds, ref<kontor.tar.Additions>], [pos, i32], [dst, string]]
+    return: i32
+    body:
+      - decl: [name, string, { at: [adds.names, pos] }]
+      - decl: [size, i64, { at: [adds.sizes, pos] }]
+      - decl: [raw, buffer<u8>, { call: [bytes.from_string, name] }]
+      - decl: [head, buffer<u8>, { call: [kontor.tar.header, name, size, { at: [adds.modes, pos] }, 48] }]
+      - if:
+          condition: { gt: [raw.len, 100] }
+          then:
+            - decl: [rec, buffer<u8>, { call: [kontor.tar.pax_path, name] }]
+            - decl: [gap, i64, { -: [{ call: [kontor.tar.padded, rec.len] }, rec.len] }]
+            - decl: [lead, buffer<u8>, { call: [bytes.concat, { call: [kontor.tar.header, "PaxHeaders/entry", rec.len, 420, 120] }, rec] }]
+            - set: [lead, { call: [bytes.concat, lead, { call: [kontor.tar.zeros, gap] }] }]
+            - set: [head, { call: [bytes.concat, lead, head] }]
+      - if: { condition: { neq: [{ call: [bytes.append_file, dst, head] }, head.len] }, then: [{ return: [1] }] }
+      - if:
+          condition: { gt: [size, 0] }
+          then:
+            - if: { condition: { neq: [{ call: [bytes.copy_range, adds.source, { at: [adds.offs, pos] }, size, dst] }, size] }, then: [{ return: [1] }] }
+            - decl: [pad, i64, { -: [{ call: [kontor.tar.padded, size] }, size] }]
+            - if:
+                condition: { gt: [pad, 0] }
+                then:
+                  - if: { condition: { neq: [{ call: [bytes.append_file, dst, { call: [kontor.tar.zeros, pad] }] }, pad] }, then: [{ return: [1] }] }
+      - return: [0]
+
+# Writes the tar `dst` (must not exist): `src` as read into `old`, with the
+# planned `adds` (TA-07).  0 ok, 1 read or write error.
+- def:
+    name: write
+    args: [[src, string], [old, ref<kontor.tar.Index>], [adds, ref<kontor.tar.Additions>], [dst, string]]
+    return: i32
+    body:
+      - decl: [swap, map<string:i32>]   # Index position → addition
+      - decl: [idx, i32, 0]
+      - while:
+          condition: { lt: [idx, adds.names.len] }
+          body:
+            - decl: [gone, i64, { at: [adds.replaces, idx] }]
+            - if: { condition: { ge: [gone, 0] }, then: [{ call: [swap.set, "${gone}", idx] }] }
+            - set: [idx, { +: [idx, 1] }]
+      # entries that stay are copied in runs as long as possible
+      - decl: [from, i64, 0]
+      - decl: [upto, i64, 0]
+      - set: [idx, 0]
+      - while:
+          condition: { le: [idx, old.names.len] }
+          body:
+            - decl: [swapped, i32, 0]
+            - decl: [last, i32, 0]
+            - if:
+                condition: { eq: [idx, old.names.len] }
+                then:
+                  - set: [last, 1]
+                else:
+                  - if: { condition: { call: [swap.has, "${idx}"] }, then: [{ set: [swapped, 1] }] }
+            - if:
+                condition: { and: [{ or: [{ eq: [last, 1] }, { eq: [swapped, 1] }] }, { gt: [upto, from] }] }
+                then:
+                  - decl: [run, i64, { -: [upto, from] }]
+                  - if: { condition: { neq: [{ call: [bytes.copy_range, src, from, run, dst] }, run] }, then: [{ return: [1] }] }
+            - if:
+                condition: { eq: [last, 0] }
+                then:
+                  - set: [upto, { at: [old.ends, idx] }]
+                  - if:
+                      condition: { eq: [swapped, 1] }
+                      then:
+                        - decl: [which, i32, { call: [swap.get, "${idx}"] }]
+                        - if: { condition: { neq: [{ call: [kontor.tar.put_file, adds, which, dst] }, 0] }, then: [{ return: [1] }] }
+                        - set: [from, upto]
+            - set: [idx, { +: [idx, 1] }]
+      - set: [idx, 0]
+      - while:
+          condition: { lt: [idx, adds.names.len] }
+          body:
+            - if:
+                condition: { lt: [{ at: [adds.replaces, idx] }, 0] }
+                then:
+                  - if: { condition: { neq: [{ call: [kontor.tar.put_file, adds, idx, dst] }, 0] }, then: [{ return: [1] }] }
+            - set: [idx, { +: [idx, 1] }]
+      - if: { condition: { neq: [{ call: [bytes.append_file, dst, { call: [kontor.tar.zeros, 1024] }] }, 1024] }, then: [{ return: [1] }] }
+      - return: [0]

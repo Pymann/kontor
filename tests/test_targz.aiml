@@ -1,0 +1,74 @@
+# Expected exit code: 0
+# kontor.tar (doc/spec/targz_append.md TA-21): number fields, plain names,
+# headers with their checksum, pax records, and names that clash.
+- import: "../lib/tararchive.aiml"
+
+- def:
+    name: check
+    args: [[label, string], [got, string], [want, string]]
+    return: i32
+    body:
+      - if:
+          condition: { eq: [got, want] }
+          then:
+            - return: [0]
+      - print: ["[FAIL] ${label}: got ${got} want ${want}"]
+      - return: [1]
+
+- def:
+    name: number_of
+    args: [[hex, string]]
+    return: string
+    body:
+      - decl: [buf, buffer<u8>, { call: [bytes.from_hex, hex] }]
+      - decl: [num, i64, { call: [kontor.tar.number, buf, 0, buf.len] }]
+      - return: ["${num}"]
+
+- def:
+    name: main
+    return: i32
+    body:
+      - decl: [fails, i32, 0]
+      - set: [fails, { +: [fails, { call: [check, "octal field", { call: [number_of, "3030303036343400"] }, "420"] }] }]
+      - set: [fails, { +: [fails, { call: [check, "blanks around", { call: [number_of, "2020363434200000"] }, "420"] }] }]
+      - set: [fails, { +: [fails, { call: [check, "empty field", { call: [number_of, "0000000000000000"] }, "0"] }] }]
+      - set: [fails, { +: [fails, { call: [check, "base-256", { call: [number_of, "800000000000000200000000"] }, "8589934592"] }] }]
+      - set: [fails, { +: [fails, { call: [check, "negative base-256", { call: [number_of, "ffffffffffffffffffffffff"] }, "-1"] }] }]
+      - set: [fails, { +: [fails, { call: [check, "no digit", { call: [number_of, "3030393000000000"] }, "-1"] }] }]
+      - set: [fails, { +: [fails, { call: [check, "octal", { call: [kontor.tar.octal, 420, 7] }, "0000644"] }] }]
+      - set: [fails, { +: [fails, { call: [check, "name ./a/", { call: [kontor.tar.plain_name, "./a/"] }, "a"] }] }]
+      - set: [fails, { +: [fails, { call: [check, "name ./", { call: [kontor.tar.plain_name, "./"] }, ""] }] }]
+      - set: [fails, { +: [fails, { call: [check, "name /a stays absolute", { call: [kontor.tar.plain_name, "/a"] }, "/a"] }] }]
+      - set: [fails, { +: [fails, { call: [check, "name ../a stays", { call: [kontor.tar.plain_name, "../a"] }, "../a"] }] }]
+      # a header: one block, its own checksum, the fields where they belong
+      - decl: [hdr, buffer<u8>, { call: [kontor.tar.header, "ui/a.png", 812, 420, 48] }]
+      - set: [fails, { +: [fails, { call: [check, "header length", "${hdr.len}", "512"] }] }]
+      - decl: [said, i64, { call: [kontor.tar.number, hdr, 148, 8] }]
+      - decl: [sum, i64, { call: [kontor.tar.checksum, hdr] }]
+      - set: [fails, { +: [fails, { call: [check, "header checksum", "${said}", "${sum}"] }] }]
+      - decl: [size, i64, { call: [kontor.tar.number, hdr, 124, 12] }]
+      - set: [fails, { +: [fails, { call: [check, "header size", "${size}", "812"] }] }]
+      - set: [fails, { +: [fails, { call: [check, "header name", { call: [bytes.text, hdr, 0, 100] }, "ui/a.png"] }] }]
+      - set: [fails, { +: [fails, { call: [check, "header magic", { call: [bytes.text, hdr, 257, 6] }, "ustar"] }] }]
+      # "11 path=ab\n" counts itself; 99 + 2 digits makes three digits
+      - decl: [rec, buffer<u8>, { call: [kontor.tar.pax_path, "ab"] }]
+      - set: [fails, { +: [fails, { call: [check, "pax record", { call: [bytes.text, rec] }, "11 path=ab\n"] }] }]
+      - decl: [long_name, string, ""]
+      - while:
+          condition: { lt: [long_name.len, 91] }
+          body:
+            - set: [long_name, "${long_name}x"]
+      - set: [rec, { call: [kontor.tar.pax_path, long_name] }]
+      - set: [fails, { +: [fails, { call: [check, "pax length 101", "${rec.len}", "101"] }] }]
+      # clashes within one request
+      - decl: [adds, ptr<kontor.tar.Additions>, { new: kontor.tar.Additions }]
+      - call: [adds.add, "a/b", 0, 1, 420]
+      - call: [adds.add, "a/c", 0, 1, 420]
+      - set: [fails, { +: [fails, { call: [check, "no clash", { call: [kontor.tar.clash, adds] }, ""] }] }]
+      - call: [adds.add, "a", 0, 1, 420]
+      - set: [fails, { +: [fails, { call: [check, "file and directory", { call: [kontor.tar.clash, adds] }, "a"] }] }]
+      - if:
+          condition: { eq: [fails, 0] }
+          then:
+            - print: ["targz: ok"]
+      - return: [fails]
