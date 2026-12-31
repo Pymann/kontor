@@ -6,7 +6,12 @@ import android.net.Uri;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.graphics.Color;
+import android.graphics.Insets;
+import android.os.Build;
 import android.os.Bundle;
+import android.view.WindowInsets;
+import android.widget.FrameLayout;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
@@ -58,7 +63,23 @@ public class MainActivity extends Activity {
         web.setFocusable(true);
         web.setFocusableInTouchMode(true);
         web.addJavascriptInterface(new Keyboard(), "AndroidKeyboard");
-        setContentView(web);
+        // Android 15 draws apps under the status and navigation bars and no
+        // longer shrinks them for the keyboard (edge-to-edge): the frame
+        // keeps the WebView clear of bars and keyboard (seen on the phone:
+        // the top bar sat under the status bar).
+        FrameLayout frame = new FrameLayout(this);
+        frame.setBackgroundColor(Color.rgb(14, 16, 20));
+        frame.addView(web, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            frame.setOnApplyWindowInsetsListener((view, insets) -> {
+                Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                Insets keys = insets.getInsets(WindowInsets.Type.ime());
+                view.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, keys.bottom));
+                return WindowInsets.CONSUMED;
+            });
+        }
+        setContentView(frame);
         pending = linkOf(getIntent());
         if (savedInstanceState == null || !pending.isEmpty()) {
             web.loadUrl(PAGE);

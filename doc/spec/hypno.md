@@ -354,7 +354,9 @@ none: frames are read by `lib/frame.aiml`.
   system CAs, the CAs installed by the user and, when `HYPNO_CA` names a
   file at build time, Kontor's own CA. A fixed signing key so updates
   install over the old app; it stays out of the (public) repo, in
-  `<venv>/hypno-apk/` (`hypno.keystore`, password in `hypno.pass`).
+  `<venv>/hypno-apk/` (`hypno.keystore`, password in `hypno.pass`). Since
+  Android 15 apps draw under the system bars and the keyboard; the activity
+  pads the WebView by those insets.
 - **HA-09 QR login.** `hypnod qr <host:port> <token-file> [--svg <file>]`
   shows `hypno://login?server=<host:port>&token=<token>` as a QR code
   (byte mode, level M, versions 1 to 10; `hypno/lib/qr.aiml`) in the
