@@ -1,0 +1,148 @@
+# hypnod — the Hypno machine agent (doc/spec/hypno.md, stage 1).
+#
+#   hypnod enroll <state-dir> <kontor-url> <code> [--name <n>] [--ca <file>] [--allow-terminal]
+#   hypnod run <state-dir>
+#   hypnod version
+#
+# Exit codes: 0 done, 1 usage or local error, 2 enrollment refused,
+# 3 revoked or unknown machine (HY-04, HY-11).
+
+- import: "lib/agent.aiml"
+
+- def:
+    name: usage
+    return: i32
+    body:
+      - print: ["usage: hypnod enroll <state-dir> <kontor-url> <code> [--name <n>] [--ca <file>] [--allow-terminal]"]
+      - print: ["       hypnod run <state-dir>"]
+      - print: ["       hypnod version"]
+      - return: [1]
+
+# HY-02.
+- def:
+    name: enroll
+    static_off: ["str_cmp"]
+    return: i32
+    body:
+      - decl: [count, i32, { call: [sys.arg_count] }]
+      - if: { condition: { lt: [count, 5] }, then: [{ return: [{ call: [usage] }] }] }
+      - decl: [agent, ptr<hypno.agent.Agent>, { new: hypno.agent.Agent }]
+      - set: [agent.state, { call: [sys.get_arg, 2] }]
+      - set: [agent.kontor, { call: [sys.get_arg, 3] }]
+      - decl: [code, string, { call: [sys.get_arg, 4] }]
+      - set: [agent.name, { call: [hypno.sysinfo.host] }]
+      - decl: [allow, string, "false"]
+      - decl: [idx, i32, 5]
+      - while:
+          condition: { lt: [idx, count] }
+          body:
+            - decl: [opt, string, { call: [sys.get_arg, idx] }]
+            - if:
+                condition: { eq: [opt, "--allow-terminal"] }
+                then:
+                  - set: [allow, "true"]
+                else:
+                  - if: { condition: { ge: [{ +: [idx, 1] }, count] }, then: [{ return: [{ call: [usage] }] }] }
+                  - set: [idx, { +: [idx, 1] }]
+                  - decl: [val, string, { call: [sys.get_arg, idx] }]
+                  - if:
+                      condition: { eq: [opt, "--name"] }
+                      then:
+                        - set: [agent.name, val]
+                      else:
+                        - if: { condition: { neq: [opt, "--ca"] }, then: [{ return: [{ call: [usage] }] }] }
+                        - set: [agent.ca_file, { call: [io.realpath, val] }]
+            - set: [idx, { +: [idx, 1] }]
+      - decl: [mfile, string, "${agent.state}/machine.json"]
+      - if:
+          condition: { call: [io.exists, mfile] }
+          then:
+            - print: ["hypnod: ${mfile} exists already; this state dir belongs to a machine"]
+            - return: [1]
+      - call: [io.mkdir_all, agent.state]
+      - call: [fsmeta.chmod, agent.state, 448]
+      - if:
+          condition: { eq: [{ call: [agent.dial] }, 0] }
+          then:
+            - print: ["hypnod: cannot reach ${agent.kontor}"]
+            - return: [1]
+      - decl: [codeq, string, { call: [hypno.wire.quote, code] }]
+      - call: [agent.send, "{\"t\":\"enroll\",\"proto\":1,\"code\":${codeq},${{ call: [agent.identity] }}}"]
+      - decl: [said, string, { call: [agent.answer] }]
+      - set: [said, { call: [said.trim] }]
+      - call: [ws.close, agent.conn]
+      - if:
+          condition: { or: [{ neq: [said, "enrolled"] }, { eq: [agent.machine.len, 0] }, { eq: [agent.secret.len, 0] }] }
+          then:
+            - print: ["hypnod: enrollment refused: ${said}"]
+            - return: [2]
+      - decl: [envm, map<string:string>, sys.env]
+      - decl: [shell, string, "/bin/sh"]
+      - if: { condition: { call: [envm.has, "SHELL"] }, then: [{ set: [shell, { call: [envm.get, "SHELL"] }] }] }
+      - decl: [kon, string, { call: [hypno.wire.quote, agent.kontor] }]
+      - decl: [mach, string, { call: [hypno.wire.quote, agent.machine] }]
+      - decl: [sec, string, { call: [hypno.wire.quote, agent.secret] }]
+      - decl: [nmq, string, { call: [hypno.wire.quote, agent.name] }]
+      - decl: [caq, string, { call: [hypno.wire.quote, agent.ca_file] }]
+      - call: [hypno.agent.write_private, "${agent.state}/policy.json", "{\"terminal\":${allow},\"shell\":${{ call: [hypno.wire.quote, shell] }},\"max_sessions\":4,\"max_session_s\":28800}\n"]
+      - call: [hypno.agent.write_private, mfile, "{\"kontor\":${kon},\"machine\":${mach},\"secret\":${sec},\"name\":${nmq},\"ca\":${caq}}\n"]
+      - call: [hypno.agent.log, "enrolled as ${agent.machine} at ${agent.kontor} (terminal ${allow})"]
+      - return: [0]
+
+# The service loop with backoff (HY-05).  HYPNO_RETRY_MS scales the delays
+# (default 1000 = one second per step), for tests.
+- def:
+    name: run
+    static_off: ["str_cmp"]
+    return: i32
+    body:
+      - if: { condition: { lt: [{ call: [sys.arg_count] }, 3] }, then: [{ return: [{ call: [usage] }] }] }
+      - decl: [agent, ptr<hypno.agent.Agent>, { new: hypno.agent.Agent }]
+      - set: [agent.state, { call: [sys.get_arg, 2] }]
+      - decl: [bad, string, { call: [agent.load] }]
+      - if:
+          condition: { eq: [bad, "revoked"] }
+          then:
+            - call: [hypno.agent.log, "this machine is revoked; enroll it again to reconnect"]
+            - return: [3]
+      - if:
+          condition: { gt: [bad.len, 0] }
+          then:
+            - call: [hypno.agent.log, bad]
+            - return: [1]
+      - decl: [envm, map<string:string>, sys.env]
+      - decl: [unit, i64, 1000]
+      - if: { condition: { call: [envm.has, "HYPNO_RETRY_MS"] }, then: [{ set: [unit, { call: [envm.get, "HYPNO_RETRY_MS"] }] }] }
+      - call: [hypno.agent.log, "agent ${{ call: [hypno.agent.version] }} for ${agent.machine}, terminal ${agent.terminal}"]
+      - decl: [delay, i64, 1]
+      - while:
+          condition: { eq: [1, 1] }
+          body:
+            - decl: [began, i64, { call: [time.mono_ms] }]
+            - if: { condition: { eq: [{ call: [agent.session] }, 3] }, then: [{ return: [3] }] }
+            - if: { condition: { gt: [{ -: [{ call: [time.mono_ms] }, began] }, 60000] }, then: [{ set: [delay, 1] }] }
+            - decl: [pause, i64, { "*": [delay, unit] }]
+            - decl: [jitter, i32, { call: [math.random_int, 0, { +: [{ cast: [{ "/": [pause, 4] }, i32] }, 1] }] }]
+            - set: [pause, { +: [pause, jitter] }]
+            - call: [hypno.agent.log, "reconnecting in ${pause} ms"]
+            - call: [time.sleep_ms, pause]
+            - set: [delay, { "*": [delay, 2] }]
+            - if: { condition: { gt: [delay, 60] }, then: [{ set: [delay, 60] }] }
+      - return: [0]
+
+- def:
+    name: main
+    static_off: ["str_cmp"]
+    args: []
+    return: i32
+    body:
+      - if: { condition: { lt: [{ call: [sys.arg_count] }, 2] }, then: [{ return: [{ call: [usage] }] }] }
+      - decl: [verb, string, { call: [sys.get_arg, 1] }]
+      - if: { condition: { eq: [verb, "enroll"] }, then: [{ return: [{ call: [enroll] }] }] }
+      - if: { condition: { eq: [verb, "run"] }, then: [{ return: [{ call: [run] }] }] }
+      - if:
+          condition: { eq: [verb, "version"] }
+          then:
+            - print: ["hypnod ${{ call: [hypno.agent.version] }}"]
+            - return: [0]
+      - return: [{ call: [usage] }]

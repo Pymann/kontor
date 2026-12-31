@@ -1,0 +1,134 @@
+# hypno.sysinfo — what the agent tells about its machine: identity for the
+# hello (HY-02, HY-03) and the status answer (HY-07).  Linux: /proc and df.
+
+- namespace: hypno.sysinfo
+
+# A whole file, trimmed; "" when it cannot be read.
+- def:
+    name: slurp
+    args: [[file, string]]
+    return: string
+    body:
+      - if: { condition: { eq: [{ call: [io.exists, file] }, false] }, then: [{ return: [""] }] }
+      - decl: [body, string, { call: [io.read_file, file] }]
+      - if: { condition: { eq: [body, null] }, then: [{ return: [""] }] }
+      - return: [{ call: [body.trim] }]
+
+# What a program prints, trimmed; "" when it fails.
+- def:
+    name: output
+    args: [[argv, list<string>]]
+    return: string
+    body:
+      - decl: [proc, process, { call: [sys.exe, argv, { capture: true }] }]
+      - if: { condition: { eq: [proc, null] }, then: [{ return: [""] }] }
+      - decl: [code, i32, { call: [proc.wait] }]
+      - if: { condition: { neq: [code, 0] }, then: [{ return: [""] }] }
+      - decl: [said, string, proc.stdout_buffer]
+      - return: [{ call: [said.trim] }]
+
+- def:
+    name: host
+    return: string
+    body:
+      - return: [{ call: [hypno.sysinfo.slurp, "/proc/sys/kernel/hostname"] }]
+
+- def:
+    name: arch
+    return: string
+    body:
+      - decl: [argv, list<string>, ["uname", "-m"]]
+      - return: [{ call: [hypno.sysinfo.output, argv] }]
+
+# The distribution's PRETTY_NAME, else "linux".
+- def:
+    name: os_name
+    return: string
+    body:
+      - decl: [rel, string, { call: [hypno.sysinfo.slurp, "/etc/os-release"] }]
+      - decl: [lines, list<string>, { call: [rel.split, "\n"] }]
+      - decl: [idx, i32, 0]
+      - while:
+          condition: { lt: [idx, lines.len] }
+          body:
+            - decl: [line, string, { at: [lines, idx] }]
+            - if:
+                condition: { eq: [{ call: [line.index_of, "PRETTY_NAME="] }, 0] }
+                then:
+                  - decl: [val, string, { call: [line.substr, 12, { -: [line.len, 12] }] }]
+                  - set: [val, { call: [val.replace, "\"", ""] }]
+                  - return: ["linux (${val})"]
+            - set: [idx, { +: [idx, 1] }]
+      - return: ["linux"]
+
+# The first whitespace-separated word of a text.
+- def:
+    name: first_word
+    args: [[line, string]]
+    return: string
+    body:
+      - decl: [clean, string, { call: [line.trim] }]
+      - decl: [cut, i32, { call: [clean.index_of, " "] }]
+      - if: { condition: { lt: [cut, 0] }, then: [{ return: [clean] }] }
+      - return: [{ call: [clean.substr, 0, cut] }]
+
+# A /proc/meminfo value in kB ("MemTotal", "MemAvailable"); 0 if missing.
+- def:
+    name: meminfo
+    args: [[key, string]]
+    return: i64
+    body:
+      - decl: [info, string, { call: [hypno.sysinfo.slurp, "/proc/meminfo"] }]
+      - decl: [lines, list<string>, { call: [info.split, "\n"] }]
+      - decl: [idx, i32, 0]
+      - while:
+          condition: { lt: [idx, lines.len] }
+          body:
+            - decl: [line, string, { at: [lines, idx] }]
+            - if:
+                condition: { eq: [{ call: [line.index_of, "${key}:"] }, 0] }
+                then:
+                  - decl: [rest, string, { call: [line.substr, { +: [key.len, 1] }, { -: [line.len, { +: [key.len, 1] }] }] }]
+                  - decl: [num, i64, { call: [hypno.sysinfo.first_word, rest] }]
+                  - return: [num]
+            - set: [idx, { +: [idx, 1] }]
+      - return: [0]
+
+# The status frame's fields (HY-07) without braces: `"uptime_s":…,…`.
+- def:
+    name: status_fields
+    return: string
+    body:
+      - decl: [up_text, string, { call: [hypno.sysinfo.first_word, { call: [hypno.sysinfo.slurp, "/proc/uptime"] }] }]
+      - decl: [dot, i32, { call: [up_text.index_of, "."] }]
+      - if: { condition: { gt: [dot, 0] }, then: [{ set: [up_text, { call: [up_text.substr, 0, dot] }] }] }
+      - if: { condition: { eq: [up_text.len, 0] }, then: [{ set: [up_text, "0"] }] }
+      - decl: [load, string, { call: [hypno.sysinfo.first_word, { call: [hypno.sysinfo.slurp, "/proc/loadavg"] }] }]
+      - if: { condition: { eq: [load.len, 0] }, then: [{ set: [load, "0"] }] }
+      - decl: [total, i64, { call: [hypno.sysinfo.meminfo, "MemTotal"] }]
+      - decl: [avail, i64, { call: [hypno.sysinfo.meminfo, "MemAvailable"] }]
+      # df -kP /: the second line is "<fs> <total> <used> <free> <pct> /".
+      - decl: [argv, list<string>, ["df", "-kP", "/"]]
+      - decl: [dfout, string, { call: [hypno.sysinfo.output, argv] }]
+      - decl: [disk_total, string, "0"]
+      - decl: [disk_free, string, "0"]
+      - decl: [rows, list<string>, { call: [dfout.split, "\n"] }]
+      - if:
+          condition: { ge: [rows.len, 2] }
+          then:
+            - decl: [row, string, { at: [rows, 1] }]
+            - decl: [cells, list<string>, { call: [row.split, " "] }]
+            - decl: [words, list<string>, []]
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, cells.len] }
+                body:
+                  - decl: [cell, string, { at: [cells, idx] }]
+                  - if: { condition: { gt: [cell.len, 0] }, then: [{ call: [words.push, cell] }] }
+                  - set: [idx, { +: [idx, 1] }]
+            - if:
+                condition: { ge: [words.len, 4] }
+                then:
+                  - set: [disk_total, { at: [words, 1] }]
+                  - set: [disk_free, { at: [words, 3] }]
+      - return: ["\"uptime_s\":${up_text},\"load1\":${load},\"mem_total_kb\":${total},\"mem_avail_kb\":${avail},\"disk_total_kb\":${disk_total},\"disk_free_kb\":${disk_free}"]

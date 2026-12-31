@@ -1,0 +1,64 @@
+# hypno.wire — JSON frames of the agent protocol (doc/spec/hypno.md HY-01 to
+# HY-13): quoting for frames we write, field reads for frames we get.
+
+- namespace: hypno.wire
+
+# JSON string literal with quotes; escapes backslash, quote and control bytes
+# that can occur in names and paths.
+- def:
+    name: quote
+    args: [[raw, string]]
+    return: string
+    body:
+      - decl: [esc, string, raw]
+      - set: [esc, { call: [esc.replace, "\\", "\\\\"] }]
+      - set: [esc, { call: [esc.replace, "\"", "\\\""] }]
+      - set: [esc, { call: [esc.replace, "\n", "\\n"] }]
+      - set: [esc, { call: [esc.replace, "\r", "\\r"] }]
+      - set: [esc, { call: [esc.replace, "\t", "\\t"] }]
+      - return: ["\"${esc}\""]
+
+# Text of a field ("" when absent or not a scalar).
+- def:
+    name: text
+    args: [[node, ref<json_node>], [key, string]]
+    return: string
+    body:
+      - decl: [field, ref<json_node>, { call: [json.get, node, key] }]
+      - return: [{ call: [json.scalar, field] }]
+
+# Number of a field (0 when absent).
+- def:
+    name: number
+    args: [[node, ref<json_node>], [key, string]]
+    return: i64
+    body:
+      - decl: [field, ref<json_node>, { call: [json.get, node, key] }]
+      - return: [{ call: [json.as_int, field] }]
+
+# 1 when the field is there.
+- def:
+    name: has
+    args: [[node, ref<json_node>], [key, string]]
+    return: i32
+    body:
+      - decl: [field, ref<json_node>, { call: [json.get, node, key] }]
+      - if: { condition: { eq: [{ call: [json.kind, field] }, json.null] }, then: [{ return: [0] }] }
+      - return: [1]
+
+# A session id: 1 to 64 of A-Z a-z 0-9 - _ (HY-08).
+- def:
+    name: good_id
+    args: [[ident, string]]
+    return: i32
+    body:
+      - if: { condition: { or: [{ eq: [ident.len, 0] }, { gt: [ident.len, 64] }] }, then: [{ return: [0] }] }
+      - decl: [allowed, string, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"]
+      - decl: [idx, i32, 0]
+      - while:
+          condition: { lt: [idx, ident.len] }
+          body:
+            - decl: [one, string, { call: [ident.substr, idx, 1] }]
+            - if: { condition: { lt: [{ call: [allowed.index_of, one] }, 0] }, then: [{ return: [0] }] }
+            - set: [idx, { +: [idx, 1] }]
+      - return: [1]

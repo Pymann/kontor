@@ -1,0 +1,496 @@
+# hypno.agent — the machine agent hypnod (doc/spec/hypno.md, stage 1): one
+# outbound connection to Kontor, the hello, presence pings, status answers
+# and terminal sessions under the local policy.  Single-threaded: the loop
+# polls the connection and every terminal in turn.
+
+- namespace: hypno.agent
+
+- import: "wire.aiml"
+- import: "pty.aiml"
+- import: "sysinfo.aiml"
+
+- def:
+    name: version
+    return: string
+    body:
+      - return: ["0.1.0"]
+
+# A line for the log (HY-12): never terminal content, never the secret.
+- def:
+    name: log
+    args: [[line, string]]
+    body:
+      - decl: [stamp, string, { call: [time.format_utc, { call: [time.now] }] }]
+      - print: ["${stamp} hypnod: ${line}"]
+
+# Writes `body` to `file` through a temp file, readable by the owner only.
+- def:
+    name: write_private
+    args: [[file, string], [body, string]]
+    return: i32
+    body:
+      - decl: [tmp, string, "${file}.tmp"]
+      - call: [io.write_file, tmp, ""]
+      - call: [fsmeta.chmod, tmp, 384]
+      - call: [io.write_file, tmp, body]
+      - return: [{ call: [io.rename, tmp, file] }]
+
+# HY-01: wss:// always; ws:// only to this machine (tests).
+- def:
+    name: allowed_url
+    static_off: ["str_cmp"]
+    args: [[raw, string]]
+    return: i32
+    body:
+      - if: { condition: { eq: [{ call: [raw.index_of, "wss://"] }, 0] }, then: [{ return: [1] }] }
+      - if:
+          condition: { eq: [{ call: [raw.index_of, "ws://"] }, 0] }
+          then:
+            - decl: [dest, url, { call: [http.parse_url, raw] }]
+            - decl: [host, string, dest.host]
+            - if: { condition: { or: [{ eq: [host, "127.0.0.1"] }, { eq: [host, "localhost"] }, { eq: [host, "::1"] }, { eq: [host, "[::1]"] }] }, then: [{ return: [1] }] }
+      - return: [0]
+
+- class:
+    name: Agent
+    members:
+      - [state, string, "", { access: public }]
+      - [kontor, string, "", { access: public }]
+      - [machine, string, "", { access: public }]
+      - [secret, string, "", { access: public }]
+      - [name, string, "", { access: public }]
+      - [ca_file, string, "", { access: public }]
+      - [terminal, i32, 0, { access: public }]
+      - [shell, string, "/bin/sh", { access: public }]
+      - [max_sessions, i32, 4, { access: public }]
+      - [max_session_s, i64, 28800, { access: public }]
+      - [conn, ws_handle]
+      - [online, i32, 0]
+      - [terms, list<hypno.pty.Term>, []]
+      - [last_ping, i64, 0]
+    methods:
+      # The agent's description for enroll and hello (HY-02, HY-03), without braces.
+      - def:
+          name: identity
+          access: public
+          return: string
+          body:
+            - decl: [nmq, string, { call: [hypno.wire.quote, <.name] }]
+            - decl: [host, string, { call: [hypno.wire.quote, { call: [hypno.sysinfo.host] }] }]
+            - decl: [osn, string, { call: [hypno.wire.quote, { call: [hypno.sysinfo.os_name] }] }]
+            - decl: [arch, string, { call: [hypno.wire.quote, { call: [hypno.sysinfo.arch] }] }]
+            - return: ["\"name\":${nmq},\"host\":${host},\"os\":${osn},\"arch\":${arch},\"agent\":\"${{ call: [hypno.agent.version] }}\""]
+
+      # Reads <state>/machine.json and policy.json; "" or what is wrong.
+      - def:
+          name: load
+          access: public
+          return: string
+          body:
+            - decl: [mfile, string, "${<.state}/machine.json"]
+            - if: { condition: { eq: [{ call: [io.exists, mfile] }, false] }, then: [{ return: ["not enrolled: ${mfile} is missing"] }] }
+            - decl: [doc, ptr<json_doc>, { call: [json.parse_file, mfile] }]
+            - if: { condition: { neq: [{ call: [json.error, doc] }, ""] }, then: [{ return: ["${mfile}: ${{ call: [json.error, doc] }}"] }] }
+            - decl: [root, ref<json_node>, { call: [json.root, doc] }]
+            - if: { condition: { eq: [{ call: [hypno.wire.text, root, "revoked"] }, "true"] }, then: [{ return: ["revoked"] }] }
+            - set: [<.kontor, { call: [hypno.wire.text, root, "kontor"] }]
+            - set: [<.machine, { call: [hypno.wire.text, root, "machine"] }]
+            - set: [<.secret, { call: [hypno.wire.text, root, "secret"] }]
+            - set: [<.name, { call: [hypno.wire.text, root, "name"] }]
+            - set: [<.ca_file, { call: [hypno.wire.text, root, "ca"] }]
+            - if: { condition: { or: [{ eq: [<.machine.len, 0] }, { eq: [<.secret.len, 0] }] }, then: [{ return: ["${mfile} has no machine or secret"] }] }
+            - decl: [pfile, string, "${<.state}/policy.json"]
+            - if:
+                condition: { call: [io.exists, pfile] }
+                then:
+                  - decl: [pdoc, ptr<json_doc>, { call: [json.parse_file, pfile] }]
+                  - if: { condition: { neq: [{ call: [json.error, pdoc] }, ""] }, then: [{ return: ["${pfile}: ${{ call: [json.error, pdoc] }}"] }] }
+                  - decl: [pol, ref<json_node>, { call: [json.root, pdoc] }]
+                  - if: { condition: { eq: [{ call: [hypno.wire.text, pol, "terminal"] }, "true"] }, then: [{ set: [<.terminal, 1] }] }
+                  - decl: [shl, string, { call: [hypno.wire.text, pol, "shell"] }]
+                  - if: { condition: { gt: [shl.len, 0] }, then: [{ set: [<.shell, shl] }] }
+                  - if: { condition: { call: [hypno.wire.has, pol, "max_sessions"] }, then: [{ set: [<.max_sessions, { cast: [{ call: [hypno.wire.number, pol, "max_sessions"] }, i32] }] }] }
+                  - if: { condition: { call: [hypno.wire.has, pol, "max_session_s"] }, then: [{ set: [<.max_session_s, { call: [hypno.wire.number, pol, "max_session_s"] }] }] }
+            - return: [""]
+
+      # Opens the connection to `<kontor>/api/v1/hypno/agent`; 1 on success.
+      - def:
+          name: dial
+          access: public
+          return: i32
+          body:
+            - set: [<.online, 0]
+            - if:
+                condition: { eq: [{ call: [hypno.agent.allowed_url, <.kontor] }, 0] }
+                then:
+                  - call: [hypno.agent.log, "refusing ${<.kontor}: only wss:// (HY-01)"]
+                  - return: [0]
+            - if:
+                condition: { gt: [<.ca_file.len, 0] }
+                then:
+                  - call: [sys.setenv, "AIML_WSS_CA", <.ca_file]
+            - decl: [dest, url, { call: [http.parse_url, <.kontor] }]
+            - decl: [base, string, dest.path]
+            - if: { condition: { call: [base.ends_with, "/"] }, then: [{ set: [base, { call: [base.substr, 0, { -: [base.len, 1] }] }] }] }
+            - decl: [where, string, "${base}/api/v1/hypno/agent"]
+            - decl: [port, i32, dest.port]
+            - if:
+                condition: { eq: [{ call: [<.kontor.index_of, "wss://"] }, 0] }
+                then:
+                  - if: { condition: { le: [port, 0] }, then: [{ set: [port, 443] }] }
+                  - set: [<.conn, { call: [wss.connect, dest.host, port, where] }]
+                else:
+                  - if: { condition: { le: [port, 0] }, then: [{ set: [port, 80] }] }
+                  - set: [<.conn, { call: [ws.connect, dest.host, port, where] }]
+            - if: { condition: { eq: [<.conn, null] }, then: [{ return: [0] }] }
+            - set: [<.online, 1]
+            - return: [1]
+
+      - def:
+          name: send
+          access: public
+          args: [[frame, string]]
+          body:
+            - if:
+                condition: { eq: [<.online, 1] }
+                then:
+                  - decl: [sent, i32, { call: [ws.send, <.conn, frame] }]
+                  - if: { condition: { lt: [sent, 0] }, then: [{ set: [<.online, 0] }] }
+
+      # The next frame within `wait_ms`: "" when none came, null when the
+      # connection is gone.
+      - def:
+          name: next
+          access: public
+          args: [[wait_ms, i32]]
+          return: string
+          body:
+            - if: { condition: { eq: [<.online, 0] }, then: [{ return: [null] }] }
+            - decl: [got, i32, { call: [ws.poll, <.conn, wait_ms] }]
+            - if:
+                condition: { lt: [got, 0] }
+                then:
+                  - set: [<.online, 0]
+                  - return: [null]
+            - if: { condition: { eq: [got, 0] }, then: [{ return: [""] }] }
+            - decl: [msg, string, { call: [ws.recv, <.conn] }]
+            - if:
+                condition: { eq: [msg, null] }
+                then:
+                  - set: [<.online, 0]
+                  - return: [null]
+            - return: [msg]
+
+      # Waits up to 10 s for the answer to enroll or hello; the parsed type
+      # and reason as "type reason", "lost" when nothing usable came.
+      - def:
+          name: answer
+          access: public
+          static_off: ["str_cmp"]
+          return: string
+          body:
+            - decl: [deadline, i64, { +: [{ call: [time.mono_ms] }, 10000] }]
+            - while:
+                condition: { lt: [{ call: [time.mono_ms] }, deadline] }
+                body:
+                  - decl: [msg, string, { call: [<.next, 200] }]
+                  - if: { condition: { eq: [msg, null] }, then: [{ return: ["lost"] }] }
+                  - if:
+                      condition: { gt: [msg.len, 0] }
+                      then:
+                        - decl: [doc, ptr<json_doc>, { call: [json.parse, msg] }]
+                        - decl: [root, ref<json_node>, { call: [json.root, doc] }]
+                        - decl: [kind, string, { call: [hypno.wire.text, root, "t"] }]
+                        - if:
+                            condition: { eq: [kind, "enrolled"] }
+                            then:
+                              - set: [<.machine, { call: [hypno.wire.text, root, "machine"] }]
+                              - set: [<.secret, { call: [hypno.wire.text, root, "secret"] }]
+                        - return: ["${kind} ${{ call: [hypno.wire.text, root, \"reason\"] }}"]
+            - return: ["lost"]
+
+      # The capabilities this machine offers under its policy (HY-03).
+      - def:
+          name: caps
+          access: public
+          return: string
+          body:
+            - if: { condition: { eq: [<.terminal, 1] }, then: [{ return: ["[\"status\",\"terminal\"]"] }] }
+            - return: ["[\"status\"]"]
+
+      # Sends the hello; "welcome", "reject <reason>" or "lost".
+      - def:
+          name: hello
+          access: public
+          return: string
+          body:
+            - decl: [mach, string, { call: [hypno.wire.quote, <.machine] }]
+            - decl: [sec, string, { call: [hypno.wire.quote, <.secret] }]
+            - call: [<.send, "{\"t\":\"hello\",\"proto\":1,\"machine\":${mach},\"secret\":${sec},${{ call: [<.identity] }},\"caps\":${{ call: [<.caps] }}}"]
+            - decl: [said, string, { call: [<.answer] }]
+            - return: [{ call: [said.trim] }]
+
+      # Marks the machine file revoked so a restart does not reconnect (HY-04).
+      - def:
+          name: mark_revoked
+          access: public
+          body:
+            - decl: [mfile, string, "${<.state}/machine.json"]
+            - decl: [kon, string, { call: [hypno.wire.quote, <.kontor] }]
+            - decl: [mach, string, { call: [hypno.wire.quote, <.machine] }]
+            - call: [hypno.agent.write_private, mfile, "{\"kontor\":${kon},\"machine\":${mach},\"revoked\":true}\n"]
+
+      # Index of the session `sid`, -1 if none.
+      - def:
+          name: find
+          access: public
+          static_off: ["str_cmp"]
+          args: [[sid, string]]
+          return: i32
+          body:
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, <.terms.len] }
+                body:
+                  - decl: [term, hypno.pty.Term, { at: [<.terms, idx] }]
+                  - if: { condition: { eq: [term.sid, sid] }, then: [{ return: [idx] }] }
+                  - set: [idx, { +: [idx, 1] }]
+            - return: [-1]
+
+      - def:
+          name: refuse
+          access: public
+          args: [[sid, string], [why, string]]
+          body:
+            - call: [hypno.agent.log, "terminal ${sid} refused: ${why}"]
+            - call: [<.send, "{\"t\":\"term.error\",\"sid\":${{ call: [hypno.wire.quote, sid] }},\"reason\":\"${why}\"}"]
+
+      # term.open (HY-08).
+      - def:
+          name: open_term
+          access: public
+          args: [[root, ref<json_node>]]
+          body:
+            - decl: [sid, string, { call: [hypno.wire.text, root, "sid"] }]
+            - decl: [who, string, { call: [hypno.wire.text, root, "who"] }]
+            - decl: [until, i64, { call: [hypno.wire.number, root, "until"] }]
+            - decl: [now_s, i64, { "/": [{ call: [time.now] }, 1000] }]
+            - if: { condition: { eq: [<.terminal, 0] }, then: [{ call: [<.refuse, sid, "denied"] }, { return: [] }] }
+            - if: { condition: { or: [{ eq: [{ call: [hypno.wire.good_id, sid] }, 0] }, { ge: [{ call: [<.find, sid] }, 0] }] }, then: [{ call: [<.refuse, sid, "sid"] }, { return: [] }] }
+            - if: { condition: { or: [{ le: [until, now_s] }, { gt: [until, { +: [now_s, <.max_session_s] }] }] }, then: [{ call: [<.refuse, sid, "expiry"] }, { return: [] }] }
+            - if: { condition: { ge: [<.terms.len, <.max_sessions] }, then: [{ call: [<.refuse, sid, "busy"] }, { return: [] }] }
+            - decl: [cols, i32, { cast: [{ call: [hypno.wire.number, root, "cols"] }, i32] }]
+            - decl: [rows, i32, { cast: [{ call: [hypno.wire.number, root, "rows"] }, i32] }]
+            - if: { condition: { or: [{ lt: [cols, 2] }, { gt: [cols, 1000] }] }, then: [{ set: [cols, 80] }] }
+            - if: { condition: { or: [{ lt: [rows, 2] }, { gt: [rows, 1000] }] }, then: [{ set: [rows, 24] }] }
+            - decl: [envm, map<string:string>, sys.env]
+            - decl: [home, string, "/"]
+            - if: { condition: { call: [envm.has, "HOME"] }, then: [{ set: [home, { call: [envm.get, "HOME"] }] }] }
+            - decl: [term, hypno.pty.Term]
+            - set: [term.sid, sid]
+            - set: [term.who, who]
+            - set: [term.until, until]
+            - if: { condition: { neq: [{ call: [hypno.pty.start, term, <.shell, home, cols, rows] }, 0] }, then: [{ call: [<.refuse, sid, "start"] }, { return: [] }] }
+            - call: [<.terms.push, term]
+            - call: [hypno.agent.log, "terminal ${sid} opened for ${who} (${<.shell}, ${cols}x${rows})"]
+            - call: [<.send, "{\"t\":\"term.opened\",\"sid\":${{ call: [hypno.wire.quote, sid] }}}"]
+
+      # term.in, term.resize, term.close for a known session (HY-09, HY-10).
+      - def:
+          name: to_term
+          access: public
+          static_off: ["str_cmp"]
+          args: [[kind, string], [root, ref<json_node>]]
+          body:
+            - decl: [idx, i32, { call: [<.find, { call: [hypno.wire.text, root, "sid"] }] }]
+            - if: { condition: { lt: [idx, 0] }, then: [{ return: [] }] }
+            - decl: [term, hypno.pty.Term, { at: [<.terms, idx] }]
+            - if:
+                condition: { eq: [kind, "term.in"] }
+                then:
+                  - call: [hypno.pty.give, term, { call: [hypno.wire.text, root, "d"] }]
+            - if:
+                condition: { eq: [kind, "term.resize"] }
+                then:
+                  - call: [hypno.pty.resize, term, { cast: [{ call: [hypno.wire.number, root, "cols"] }, i32] }, { cast: [{ call: [hypno.wire.number, root, "rows"] }, i32] }]
+            - if:
+                condition: { and: [{ eq: [kind, "term.close"] }, { eq: [term.why, ""] }] }
+                then:
+                  - set: [term.why, "closed"]
+                  - call: [hypno.pty.hangup, term]
+                  - idx: [<.terms, idx, term]
+
+      # One frame from Kontor; 3 when the agent must stop (HY-11), else 0.
+      - def:
+          name: on_frame
+          access: public
+          static_off: ["str_cmp"]
+          args: [[msg, string]]
+          return: i32
+          body:
+            - decl: [doc, ptr<json_doc>, { call: [json.parse, msg] }]
+            - if: { condition: { neq: [{ call: [json.error, doc] }, ""] }, then: [{ return: [0] }] }
+            - decl: [root, ref<json_node>, { call: [json.root, doc] }]
+            - decl: [kind, string, { call: [hypno.wire.text, root, "t"] }]
+            - if:
+                condition: { eq: [kind, "status"] }
+                then:
+                  - decl: [rqn, i64, { call: [hypno.wire.number, root, "rq"] }]
+                  - call: [<.send, "{\"t\":\"status\",\"rq\":${rqn},${{ call: [hypno.sysinfo.status_fields] }},\"sessions\":${<.terms.len}}"]
+                  - return: [0]
+            - if: { condition: { eq: [kind, "term.open"] }, then: [{ call: [<.open_term, root] }, { return: [0] }] }
+            - if: { condition: { eq: [{ call: [kind.index_of, "term."] }, 0] }, then: [{ call: [<.to_term, kind, root] }, { return: [0] }] }
+            - if:
+                condition: { eq: [kind, "revoke"] }
+                then:
+                  - call: [hypno.agent.log, "revoked by kontor"]
+                  - call: [<.end_all, "closed"]
+                  - call: [<.mark_revoked]
+                  - return: [3]
+            - return: [0]
+
+      # Forwards terminal output, notices ended and expired sessions and
+      # reports them with term.exit (HY-10).
+      - def:
+          name: pump
+          access: public
+          static_off: ["str_cmp"]
+          body:
+            - decl: [now_s, i64, { "/": [{ call: [time.now] }, 1000] }]
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, <.terms.len] }
+                body:
+                  - decl: [term, hypno.pty.Term, { at: [<.terms, idx] }]
+                  - decl: [sidq, string, { call: [hypno.wire.quote, term.sid] }]
+                  - decl: [chunks, i32, 0]
+                  - while:
+                      condition: { lt: [chunks, 16] }
+                      body:
+                        - decl: [data, string, { call: [hypno.pty.take, term] }]
+                        - if:
+                            condition: { eq: [data.len, 0] }
+                            then:
+                              - set: [chunks, 16]
+                            else:
+                              - call: [<.send, "{\"t\":\"term.out\",\"sid\":${sidq},\"d\":\"${data}\"}"]
+                              - set: [chunks, { +: [chunks, 1] }]
+                  - if:
+                      condition: { and: [{ eq: [term.why, ""] }, { gt: [now_s, term.until] }] }
+                      then:
+                        - set: [term.why, "expired"]
+                        - call: [hypno.pty.hangup, term]
+                  - decl: [ended, i32, { call: [hypno.pty.reap, term, 0] }]
+                  # A hung-up shell that does not go within 5 s is killed.
+                  - if:
+                      condition: { and: [{ eq: [ended, 0] }, { neq: [term.why, ""] }, { eq: [term.eof, 1] }] }
+                      then:
+                        - if:
+                            condition: { eq: [term.code, -1] }
+                            then:
+                              - set: [term.code, -2]
+                              - set: [term.until, { +: [now_s, 5] }]
+                            else:
+                              - if: { condition: { gt: [now_s, term.until] }, then: [{ call: [hypno.pty.kill_hard, term] }] }
+                  - if:
+                      condition: { and: [{ eq: [ended, 1] }, { eq: [term.eof, 0] }] }
+                      then:
+                        # The shell is gone: what it wrote last is still in the terminal.
+                        - decl: [left, i32, 0]
+                        - while:
+                            condition: { lt: [left, 64] }
+                            body:
+                              - decl: [rest, string, { call: [hypno.pty.take, term] }]
+                              - if:
+                                  condition: { eq: [rest.len, 0] }
+                                  then:
+                                    - set: [left, 64]
+                                  else:
+                                    - call: [<.send, "{\"t\":\"term.out\",\"sid\":${sidq},\"d\":\"${rest}\"}"]
+                                    - set: [left, { +: [left, 1] }]
+                  - if:
+                      condition: { eq: [ended, 1] }
+                      then:
+                        - decl: [why, string, term.why]
+                        - if: { condition: { eq: [why, ""] }, then: [{ set: [why, "exit"] }] }
+                        - call: [hypno.pty.hangup, term]
+                        - call: [<.send, "{\"t\":\"term.exit\",\"sid\":${sidq},\"code\":${term.code},\"reason\":\"${why}\"}"]
+                        - call: [hypno.agent.log, "terminal ${term.sid} ended (${why}, code ${term.code})"]
+                        - call: [<.terms.remove, idx]
+                      else:
+                        - idx: [<.terms, idx, term]
+                        - set: [idx, { +: [idx, 1] }]
+
+      # Hangs every session up and waits for them (lost connection, revoke).
+      - def:
+          name: end_all
+          access: public
+          args: [[why, string]]
+          body:
+            - while:
+                condition: { gt: [<.terms.len, 0] }
+                body:
+                  - decl: [term, hypno.pty.Term, { at: [<.terms, 0] }]
+                  - call: [hypno.pty.hangup, term]
+                  - decl: [waited, i32, 0]
+                  - while:
+                      condition: { and: [{ eq: [{ call: [hypno.pty.reap, term, 0] }, 0] }, { lt: [waited, 50] }] }
+                      body:
+                        - call: [time.sleep_ms, 100]
+                        - set: [waited, { +: [waited, 1] }]
+                  - if: { condition: { gt: [term.pid, 0] }, then: [{ call: [hypno.pty.kill_hard, term] }, { call: [hypno.pty.reap, term, 1] }] }
+                  - call: [<.send, "{\"t\":\"term.exit\",\"sid\":${{ call: [hypno.wire.quote, term.sid] }},\"code\":${term.code},\"reason\":\"${why}\"}"]
+                  - call: [hypno.agent.log, "terminal ${term.sid} ended (${why})"]
+                  - call: [<.terms.remove, 0]
+
+      # One connection: dial, hello, serve.  0 lost or refused for now,
+      # 3 stop for good (HY-04, HY-11).
+      - def:
+          name: session
+          access: public
+          static_off: ["str_cmp"]
+          return: i32
+          body:
+            - if:
+                condition: { eq: [{ call: [<.dial] }, 0] }
+                then:
+                  - call: [hypno.agent.log, "cannot reach ${<.kontor}"]
+                  - return: [0]
+            - decl: [said, string, { call: [<.hello] }]
+            - if:
+                condition: { neq: [said, "welcome"] }
+                then:
+                  - call: [hypno.agent.log, "hello not accepted: ${said}"]
+                  - call: [ws.close, <.conn]
+                  - set: [<.online, 0]
+                  - if:
+                      condition: { or: [{ eq: [said, "reject revoked"] }, { eq: [said, "reject unknown"] }] }
+                      then:
+                        - call: [<.mark_revoked]
+                        - return: [3]
+                  - return: [0]
+            - call: [hypno.agent.log, "connected to ${<.kontor} as ${<.machine}"]
+            - set: [<.last_ping, { call: [time.mono_ms] }]
+            - while:
+                condition: { eq: [<.online, 1] }
+                body:
+                  - decl: [wait_ms, i32, 20]
+                  - if: { condition: { eq: [<.terms.len, 0] }, then: [{ set: [wait_ms, 200] }] }
+                  - decl: [msg, string, { call: [<.next, wait_ms] }]
+                  - if:
+                      condition: { and: [{ neq: [msg, null] }, { gt: [msg.len, 0] }] }
+                      then:
+                        - if:
+                            condition: { eq: [{ call: [<.on_frame, msg] }, 3] }
+                            then:
+                              - call: [ws.close, <.conn]
+                              - return: [3]
+                  - call: [<.pump]
+                  - if:
+                      condition: { gt: [{ -: [{ call: [time.mono_ms] }, <.last_ping] }, 20000] }
+                      then:
+                        - call: [<.send, "{\"t\":\"ping\"}"]
+                        - set: [<.last_ping, { call: [time.mono_ms] }]
+            - call: [hypno.agent.log, "connection lost"]
+            - call: [<.end_all, "closed"]
+            - return: [0]

@@ -1,7 +1,7 @@
 # Hypno — target architecture
 
-Status: draft / proposed, 2026-12-31. This is a target architecture, not a
-description of implemented functionality.
+Status: draft, 2026-12-31. Target architecture; the machine agent `hypnod`
+(stage 1, §Agent protocol) is being built, everything else is not implemented.
 
 ## Goal
 
@@ -10,7 +10,7 @@ provides authorized access to a fleet of machines through a central Kontor
 instance, including hosts and operator clients that have no graphical desktop.
 
 It must be possible to operate the system from a terminal alone. Remote
-desktop is an optional capability, not a prerequisite for connectivity.
+desktop is a later stage that is wanted, not a prerequisite for connectivity.
 
 ## Roles and boundaries
 
@@ -18,8 +18,7 @@ desktop is an optional capability, not a prerequisite for connectivity.
 |---|---|
 | Kontor | Enrollment, machine registry, presence, authorization, session brokering and audit |
 | `hypnod` | Explicitly installed machine agent; reports capabilities and serves authorized requests under local policy |
-| `hypnoctl` | Headless operator client for discovery and authorized remote sessions |
-| Web UI / desktop client | Optional graphical operator interface |
+| Operator app | aiml/wasm operator interface, first packaged as an Android APK |
 | Hypno relay | Carries session traffic when endpoints cannot reach each other directly |
 | Cosmos | Build agents, pipelines, runs and scheduling; remains independent of Hypno |
 
@@ -35,8 +34,7 @@ are installed on the same host.
 ```mermaid
 flowchart TB
     subgraph Operators["Authorized operators"]
-        CLI["hypnoctl — CLI / headless"]
-        UI["Web UI / desktop client (optional)"]
+        UI["Operator app — aiml/wasm, first as APK"]
     end
 
     subgraph Kontor["Kontor — control plane"]
@@ -59,14 +57,12 @@ flowchart TB
         C["hypnod — ARM / embedded (headless)"]
     end
 
-    CLI -->|Authenticated discovery and session request| API
     UI -->|Authenticated discovery and session request| API
     A -->|Outbound authenticated control channel| API
     B -->|Outbound authenticated control channel| API
     C -->|Outbound authenticated control channel| API
     API -->|Authorized session allocation| RELAY
 
-    CLI <-->|Authorized session traffic| RELAY
     UI <-->|Authorized session traffic| RELAY
     A <-->|Outbound relay connection| RELAY
     B <-->|Outbound relay connection| RELAY
@@ -96,7 +92,7 @@ direct data path could be considered later where network policy allows it.
   reports a versioned set of supported capabilities.
 - Kontor tracks current connection state and last-seen time. Disconnected
   machines remain listed as offline until removed; stale presence expires.
-- The API, CLI and optional UI expose only machines the requesting identity
+- The API and the operator app expose only machines the requesting identity
   is permitted to discover. Administrators may see the entire authorized
   fleet.
 - Useful metadata: machine ID, display name, operating system, architecture,
@@ -113,12 +109,11 @@ direct data path could be considered later where network policy allows it.
 | System status | Yes | Yes |
 | Process and service management | If supported by local policy | If supported by local policy |
 | Administration tasks | If explicitly enabled | If explicitly enabled |
-| Remote desktop | No | Optional; requires support and permission |
+| Remote desktop | No | Later stage; requires support and permission |
 
 A capability is not an entitlement: support on the target, operator
 authorization and local machine policy must all allow the requested operation.
-The operator CLI must not require a display server, browser or graphical
-toolkit for normal administration.
+The agent must not require a display server, browser or graphical toolkit.
 
 On Linux, `hypnod` can run as a systemd service without a desktop session.
 Windows service and macOS launchd support are additional platform targets.
@@ -170,26 +165,94 @@ Loss of a relay affects its sessions, not the durable machine registry or
 artifact repository. If the authorization service is unavailable, new
 sessions must not start.
 
-## Delivery stages (proposed)
+## Decisions (Nikolai, 2026-12-31)
 
-1. **Foundation:** explicit enrollment, revocation, online/offline inventory,
-   scoped discovery and a headless CLI.
-2. **Sessions:** authorized relay transport, terminal and file transfer,
-   audit and local capability policy.
-3. **Fleet operations:** groups, bounded administrative tasks, service
-   management and operational metrics.
-4. **Scale:** independently deployable relays, load distribution and
-   availability testing.
-5. **Optional desktop:** platform-specific desktop capability without
-   requiring a GUI on headless targets or operators.
+- Everything is written in aiml. Where aiml lacks a building block, aiml is
+  extended (a pseudo-terminal is reached through aiml's C interface, spec/35).
+- Order of work: first the agent on the controlled machine (`hypnod`), then the
+  interface in Kontor, then the operator app in aiml/wasm, first as an APK.
+  There is no separate operator CLI.
+- The terminal comes first. The remote desktop follows as a later stage and is
+  wanted, not merely optional.
+- Until a separate relay exists, Kontor carries the session traffic over the
+  agent's connection (it is the relay of the baseline).
+
+## Delivery stages
+
+1. **Agent (`hypnod`):** enrollment, outbound connection, presence,
+   capabilities, system status, terminal sessions under local policy,
+   reconnect, revocation, Linux service.
+2. **Kontor interface:** enrollment codes, machine registry and presence,
+   Hypno permissions, session brokering and relaying, audit.
+3. **Operator app:** aiml/wasm, first as an Android APK: machine list and
+   terminal.
+4. **Desktop:** screen capture, compression and input on the target, the
+   desktop view in the operator app.
+5. **Fleet operations and scale:** groups, file transfer, bounded tasks,
+   separate relays.
+
+## Agent protocol (v1)
+
+The agent opens `wss://<kontor>/api/v1/hypno/agent` and speaks JSON text
+frames, one object per frame, with the type in `t`. Terminal bytes travel
+base64 encoded in `d`. Numbers marked HY-nn are rules the tests check.
+
+- **HY-01 TLS only.** The agent connects with `wss://` and verifies the
+  server certificate (system store, or the CA file named in the machine file).
+  `ws://` is accepted only to `127.0.0.1`, `::1` or `localhost`, for tests.
+- **HY-02 Enrollment.** `hypnod enroll <state-dir> <kontor-url> <code>
+  [--name <n>] [--allow-terminal]` connects and sends
+  `{"t":"enroll","proto":1,"code":…,"name":…,"host":…,"os":…,"arch":…,"agent":…}`.
+  Kontor answers `{"t":"enrolled","machine":…,"secret":…}` or
+  `{"t":"reject","reason":…}`. The agent writes `<state>/machine.json`
+  (Kontor URL, machine id, secret, name, CA file) with mode 0600 and
+  `<state>/policy.json`. A state dir that already holds a machine is refused.
+- **HY-03 Hello.** On every connection the agent first sends
+  `{"t":"hello","proto":1,"machine":…,"secret":…,"name":…,"host":…,"os":…,
+  "arch":…,"agent":…,"caps":[…]}`. `caps` lists what the target supports and
+  local policy allows: `status` always, `terminal` only if enabled.
+  Kontor answers `{"t":"welcome"}` or `{"t":"reject","reason":…}`.
+- **HY-04 Rejection ends the agent.** A reject with reason `revoked` or
+  `unknown` stops the agent with exit code 3 and no retry; it marks the
+  machine file as revoked so a restart does not reconnect. Other reasons
+  are retried like a lost connection.
+- **HY-05 Reconnect.** A lost or refused connection is retried after 1, 2,
+  4 … at most 60 seconds, each with up to 25 % random delay added. A
+  connection that lasted 60 seconds resets the delay to 1 second. Every
+  reconnect sends a new hello; no session survives a reconnect.
+- **HY-06 Presence.** The agent sends `{"t":"ping"}` every 20 seconds.
+- **HY-07 Status.** `{"t":"status","rq":n}` is answered with
+  `{"t":"status","rq":n,"uptime_s":…,"load1":…,"mem_total_kb":…,
+  "mem_avail_kb":…,"disk_total_kb":…,"disk_free_kb":…,"sessions":…}`.
+- **HY-08 Opening a terminal.** `{"t":"term.open","sid":…,"cols":…,"rows":…,
+  "until":<unix s>,"who":…}` starts the policy's shell as a login shell in a
+  pseudo-terminal of that size and answers `{"t":"term.opened","sid":…}`.
+  It is refused with `{"t":"term.error","sid":…,"reason":…}` when terminals
+  are not allowed (`denied`), `until` is missing, past or further away than
+  the policy's `max_session_s` (`expiry`), the `sid` is in use or malformed
+  (`sid`), or the policy's `max_sessions` are open (`busy`).
+- **HY-09 Terminal traffic.** `term.in {sid,d}` writes to the terminal,
+  `term.resize {sid,cols,rows}` changes its size, output comes back as
+  `term.out {sid,d}`. Unknown sessions are ignored.
+- **HY-10 Ending a terminal.** `term.close {sid}` hangs the shell up. When
+  the shell ends, by itself, by `term.close` or because `until` passed, the
+  agent sends `{"t":"term.exit","sid":…,"code":…,"reason":"exit"|"closed"|
+  "expired"}`.
+- **HY-11 Revocation.** `{"t":"revoke"}` ends every session, marks the
+  machine file revoked and stops the agent with exit code 3.
+- **HY-12 Audit, not content.** The agent logs enrollment, connects,
+  session start and end with `sid` and `who`. It never logs terminal input
+  or output.
+- **HY-13 Local policy.** `policy.json` holds `terminal` (default false),
+  `shell` (default the service user's login shell, else `/bin/sh`),
+  `max_sessions` (default 4) and `max_session_s` (default 28800). Kontor
+  cannot change it.
 
 ## Open decisions
 
-- Agent implementation language, packaging and first supported platforms.
-- Transport and protocol versioning, session trust model and relay deployment.
-- Exact Hypno API paths, machine identity lifecycle and authorization scopes.
+- Session trust model end to end (today: TLS to Kontor, Kontor relays).
+- Exact Kontor API paths for operators, machine identity lifecycle and
+  authorization scopes (stage 2).
 - Required fleet size, concurrent sessions and availability targets.
-- Optional Cosmos integration and desktop protocol.
-
-These decisions are deliberately left open: this document defines the
-direction and boundaries, not a final wire protocol or implementation.
+- Desktop capture and compression protocol (stage 4).
+- Optional Cosmos integration.

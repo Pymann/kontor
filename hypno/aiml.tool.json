@@ -1,0 +1,26 @@
+{
+    "$schema": "aiml.tool-1.0",
+    "name": "hypnod",
+    "version": "0.1.0",
+    "programs": ["hypnod"],
+    "package": ".",
+    "service": {
+        "agent": {
+            "Unit": {
+                "Description": "Hypno machine agent (doc/spec/hypno.md)",
+                "After": "network-online.target",
+                "Wants": "network-online.target"
+            },
+            "Service": {
+                "WorkingDirectory": "$AIML_VENV/..",
+                "ExecStart": "$AIML_VENV/bin/hypnod run $AIML_VENV/../hypno-state",
+                "ReadWritePaths": ["$AIML_VENV/../hypno-state", "$AIML_VENV/../logs"],
+                "StandardOutput": "append:$AIML_VENV/../logs/hypnod.log",
+                "StandardError": "append:$AIML_VENV/../logs/hypnod.log",
+                "Restart": "on-failure",
+                "RestartPreventExitStatus": "3",
+                "RestartSec": "5"
+            }
+        }
+    }
+}

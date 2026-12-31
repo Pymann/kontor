@@ -1,0 +1,199 @@
+# hypno.pty — a shell in a pseudo-terminal (doc/spec/hypno.md HY-08 to HY-10).
+# Reached through aiml's C interface (spec/35): forkpty, read, write, poll,
+# ioctl and waitpid from the C library.  Out-parameters go through small
+# buffers, `buffer.ptr` hands their memory to C.
+
+- namespace: hypno.pty
+
+- extern: "C"
+  defs:
+    - def: { name: forkpty, args: [[amaster, ptr], [pname, ptr], [termp, ptr], [winp, ptr]], return: i32 }
+    - def: { name: execl, args: [[file, string], [arg0, string], [stop, ptr], [pad, ptr]], return: i32 }
+    - def: { name: setenv, args: [[key, string], [val, string], [ovr, i32]], return: i32 }
+    - def: { name: chdir, args: [[dir, string]], return: i32 }
+    - def: { name: _exit, args: [[code, i32]], return: void }
+    - def: { name: read, args: [[fdn, i32], [dst, ptr], [cnt, i64]], return: i64 }
+    - def: { name: write, args: [[fdn, i32], [src, ptr], [cnt, i64]], return: i64 }
+    - def: { name: poll, args: [[fds, ptr], [nfds, i64], [tmo, i32]], return: i32 }
+    - def: { name: ioctl, args: [[fdn, i32], [req, i64], [arg, ptr]], return: i32 }
+    - def: { name: waitpid, args: [[wpid, i32], [status, ptr], [opts, i32]], return: i32 }
+    - def: { name: kill, args: [[kpid, i32], [sig, i32]], return: i32 }
+    - def: { name: close, args: [[fdn, i32]], return: i32 }
+    - def: { name: memcpy, args: [[dst, ptr], [src, ptr], [cnt, i64]], return: ptr }
+
+# One terminal session.  `code` is the exit status once the shell ended,
+# `why` the reason for term.exit ("exit", "closed", "expired").
+- model:
+    name: Term
+    fields:
+      - [sid, string, ""]
+      - [who, string, ""]
+      - [until, i64, 0]
+      - [tty, i32, -1]
+      - [pid, i32, -1]
+      - [eof, i32, 0]
+      - [code, i32, -1]
+      - [why, string, ""]
+
+# struct winsize { rows, cols, xpixel, ypixel } (four u16).
+- def:
+    name: winsize
+    args: [[cols, i32], [rows, i32]]
+    return: buffer<u8>
+    body:
+      - decl: [win, buffer<u8>]
+      - call: [win.alloc, 8]
+      - call: [win.write, rows, u16]
+      - call: [win.write, cols, u16]
+      - call: [win.write, 0, i32]
+      - return: [win]
+
+# Starts `shell` as a login shell ("-sh" in argv[0]) in a new pseudo-terminal
+# of cols x rows, with TERM and HOME set and the home as working directory.
+# Fills term.tty and term.pid; returns 0, or -1 when no terminal could be made.
+- def:
+    name: start
+    args: [[term, ref<hypno.pty.Term>], [shell, string], [home, string], [cols, i32], [rows, i32]]
+    return: i32
+    body:
+      - decl: [fdbox, buffer<u8>]
+      - call: [fdbox.alloc, 8]
+      - call: [fdbox.zero]
+      - decl: [win, buffer<u8>, { call: [hypno.pty.winsize, cols, rows] }]
+      - decl: [parts, list<string>, { call: [shell.split, "/"] }]
+      - decl: [base, string, { at: [parts, { -: [parts.len, 1] }] }]
+      - decl: [argzero, string, "-${base}"]
+      # Everything the child needs is computed above: after the fork it only
+      # calls C until exec replaces it.
+      - decl: [pid, i32, { call: [forkpty, { call: [fdbox.ptr] }, null, null, { call: [win.ptr] }] }]
+      - if:
+          condition: { eq: [pid, 0] }
+          then:
+            - call: [setenv, "TERM", "xterm-256color", 1]
+            - call: [setenv, "HOME", home, 1]
+            - call: [chdir, home]
+            - call: [execl, shell, argzero, null, null]
+            - call: [_exit, 127]
+      - if: { condition: { lt: [pid, 0] }, then: [{ return: [-1] }] }
+      - call: [fdbox.seek, 0]
+      - set: [term.tty, { call: [fdbox.read, i32] }]
+      - set: [term.pid, pid]
+      - return: [0]
+
+# 1 if the terminal has output (or hung up) within `wait_ms`, else 0.
+- def:
+    name: ready
+    args: [[term, ref<hypno.pty.Term>], [wait_ms, i32]]
+    return: i32
+    body:
+      - if: { condition: { or: [{ lt: [term.tty, 0] }, { eq: [term.eof, 1] }] }, then: [{ return: [0] }] }
+      - decl: [pfd, buffer<u8>]
+      - call: [pfd.alloc, 8]
+      - call: [pfd.write, term.tty, i32]
+      - call: [pfd.write, 1, i16]
+      - call: [pfd.write, 0, i16]
+      - decl: [got, i32, { call: [poll, { call: [pfd.ptr] }, 1, wait_ms] }]
+      - if: { condition: { gt: [got, 0] }, then: [{ return: [1] }] }
+      - return: [0]
+
+# The next output of the terminal, base64 encoded; "" when there is none.
+# At the end of the output (the shell is gone) sets term.eof.
+- def:
+    name: take
+    args: [[term, ref<hypno.pty.Term>]]
+    return: string
+    body:
+      - if: { condition: { eq: [{ call: [hypno.pty.ready, term, 0] }, 0] }, then: [{ return: [""] }] }
+      - decl: [chunk, buffer<u8>]
+      - call: [chunk.alloc, 16384]
+      - call: [chunk.zero]
+      - decl: [got, i64, { call: [read, term.tty, { call: [chunk.ptr] }, 16384] }]
+      - if:
+          condition: { le: [got, 0] }
+          then:
+            - set: [term.eof, 1]
+            - return: [""]
+      # buffer.resize does not shrink safely: copy into one of the right size.
+      - decl: [part, buffer<u8>]
+      - call: [part.alloc, { cast: [got, i32] }]
+      - call: [part.zero]
+      - call: [memcpy, { call: [part.ptr] }, { call: [chunk.ptr] }, got]
+      - return: [{ call: [base64.encode, part] }]
+
+# Writes base64 `data` to the terminal; returns the bytes written or -1.
+- def:
+    name: give
+    args: [[term, ref<hypno.pty.Term>], [data, string]]
+    return: i64
+    body:
+      - if: { condition: { lt: [term.tty, 0] }, then: [{ return: [-1] }] }
+      - decl: [raw, buffer<u8>, { call: [base64.decode, data] }]
+      - decl: [total, i64, raw.byte_len]
+      - if: { condition: { eq: [total, 0] }, then: [{ return: [0] }] }
+      - return: [{ call: [write, term.tty, { call: [raw.ptr] }, total] }]
+
+# TIOCSWINSZ: the shell gets SIGWINCH and the new size.
+- def:
+    name: resize
+    args: [[term, ref<hypno.pty.Term>], [cols, i32], [rows, i32]]
+    return: i32
+    body:
+      - if: { condition: { lt: [term.tty, 0] }, then: [{ return: [-1] }] }
+      - decl: [win, buffer<u8>, { call: [hypno.pty.winsize, cols, rows] }]
+      - return: [{ call: [ioctl, term.tty, 21524, { call: [win.ptr] }] }]
+
+# Hangs the shell up (SIGHUP to its process group, then the terminal closes).
+- def:
+    name: hangup
+    args: [[term, ref<hypno.pty.Term>]]
+    body:
+      - if:
+          condition: { gt: [term.pid, 0] }
+          then:
+            - call: [kill, { -: [0, term.pid] }, 1]
+            - call: [kill, term.pid, 1]
+      - if:
+          condition: { ge: [term.tty, 0] }
+          then:
+            - call: [close, term.tty]
+            - set: [term.tty, -1]
+      - set: [term.eof, 1]
+
+# 1 once the shell has ended (term.code holds its status: the exit code, or
+# 128 + signal), else 0.  `block` 1 waits for it.  The terminal stays open:
+# what the shell wrote last can still be read, hangup closes it.
+- def:
+    name: reap
+    args: [[term, ref<hypno.pty.Term>], [block, i32]]
+    return: i32
+    body:
+      - if: { condition: { le: [term.pid, 0] }, then: [{ return: [1] }] }
+      - decl: [stat, buffer<u8>]
+      - call: [stat.alloc, 4]
+      - call: [stat.zero]
+      - decl: [opts, i32, 1]
+      - if: { condition: { eq: [block, 1] }, then: [{ set: [opts, 0] }] }
+      - decl: [done, i32, { call: [waitpid, term.pid, { call: [stat.ptr] }, opts] }]
+      - if: { condition: { eq: [done, 0] }, then: [{ return: [0] }] }
+      - call: [stat.seek, 0]
+      - decl: [raw, i32, { call: [stat.read, i32] }]
+      - decl: [sig, i32, { "%": [raw, 128] }]
+      - if:
+          condition: { eq: [sig, 0] }
+          then:
+            - set: [term.code, { "%": [{ "/": [raw, 256] }, 256] }]
+          else:
+            - set: [term.code, { +: [128, sig] }]
+      - set: [term.pid, -1]
+      - return: [1]
+
+# SIGKILL for a shell that did not go after the hangup.
+- def:
+    name: kill_hard
+    args: [[term, ref<hypno.pty.Term>]]
+    body:
+      - if:
+          condition: { gt: [term.pid, 0] }
+          then:
+            - call: [kill, { -: [0, term.pid] }, 9]
+            - call: [kill, term.pid, 9]

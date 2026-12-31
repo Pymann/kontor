@@ -1,0 +1,23 @@
+# hypnod — the Hypno machine agent
+
+The service on a controlled machine (stage 1 of `../doc/spec/hypno.md`). It
+connects outward to Kontor over `wss://`, reports presence and status and
+serves terminal sessions under its local policy. Written in aiml; the
+pseudo-terminal comes from the C library through aiml's C interface.
+
+```bash
+aiml build                                   # in this folder: ./hypnod
+hypnod enroll <state-dir> wss://kontor.example:8443 <code> [--name <n>] [--ca <file>] [--allow-terminal]
+hypnod run <state-dir>
+```
+
+`<state-dir>/machine.json` holds the machine id and secret (mode 0600),
+`<state-dir>/policy.json` what the machine allows (`terminal`, `shell`,
+`max_sessions`, `max_session_s`). Kontor cannot change the policy.
+
+As a service: `aiml venv install hypnod --path <this folder>`, enroll into
+`<venv>/../hypno-state`, then `aiml venv service install hypnod`. Exit code 3
+(revoked or unknown machine) is not restarted.
+
+Kontor's side of `/api/v1/hypno/agent` is stage 2 and not built yet; the test
+`../tests/hypno_agent.aiml` plays Kontor.

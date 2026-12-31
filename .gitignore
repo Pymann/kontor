@@ -10,3 +10,5 @@ exodus.local.json
 # deploy.sh: private keys and packages do not belong in the repo
 tls/
 logs/
+/hypno/hypnod
+/hypno/out/

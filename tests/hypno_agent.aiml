@@ -1,0 +1,409 @@
+# Expected exit code: 0
+# The Hypno machine agent against a stand-in for Kontor (doc/spec/hypno.md,
+# HY-01 to HY-13).  The test is the server end of /api/v1/hypno/agent on
+# ws://127.0.0.1 and starts hypnod as a separate process.
+#   AIML_BIN=/path/to/aiml aiml tests/hypno_agent.aiml     (from the repository)
+# HYPNOD_BIN=<program> tests a built hypnod, PORT=<n> takes another port.
+
+- decl: [g_aiml, string, "aiml"]
+- decl: [g_hypnod, string, ""]
+- decl: [g_work, string, ""]
+- decl: [g_port, i32, 19961]
+- decl: [g_fails, i32, 0]
+- decl: [g_passes, i32, 0]
+- decl: [g_out, string, ""]        # terminal output collected by collect()
+- decl: [g_last, string, ""]       # last frame of the kind collect() waited for
+
+- def:
+    name: check
+    static_off: ["str_cmp"]
+    args: [[label, string], [got, string], [want, string]]
+    body:
+      - if:
+          condition: { eq: [got, want] }
+          then:
+            - set: [g_passes, { +: [g_passes, 1] }]
+            - print: ["  ok   ${label}"]
+          else:
+            - set: [g_fails, { +: [g_fails, 1] }]
+            - print: ["  FAIL ${label}: got '${got}' want '${want}'"]
+
+- def:
+    name: holds
+    args: [[text, string], [part, string]]
+    return: string
+    body:
+      - if: { condition: { ge: [{ call: [text.index_of, part] }, 0] }, then: [{ return: ["yes"] }] }
+      - return: ["no"]
+
+# Field `key` of a JSON frame as text.
+- def:
+    name: field
+    args: [[frame, string], [key, string]]
+    return: string
+    body:
+      - decl: [doc, ptr<json_doc>, { call: [json.parse, frame] }]
+      - decl: [root, ref<json_node>, { call: [json.root, doc] }]
+      - decl: [node, ref<json_node>, { call: [json.get, root, key] }]
+      - if: { condition: { eq: [{ call: [json.kind, node] }, json.array] }, then: [{ return: [{ call: [json.dump, node] }] }] }
+      - return: [{ call: [json.scalar, node] }]
+
+# The hypnod command line with `args` behind it, under `env` settings
+# ("NAME=value" items, may be empty).
+- def:
+    name: hypnod_argv
+    args: [[envs, list<string>], [args, list<string>]]
+    return: list<string>
+    body:
+      - decl: [argv, list<string>, ["env"]]
+      - decl: [idx, i32, 0]
+      - while:
+          condition: { lt: [idx, envs.len] }
+          body:
+            - call: [argv.push, { at: [envs, idx] }]
+            - set: [idx, { +: [idx, 1] }]
+      - if:
+          condition: { gt: [g_hypnod.len, 0] }
+          then:
+            - call: [argv.push, g_hypnod]
+          else:
+            - call: [argv.push, g_aiml]
+            - call: [argv.push, "hypno/hypnod.aiml"]
+            - call: [argv.push, "--"]
+      - set: [idx, 0]
+      - while:
+          condition: { lt: [idx, args.len] }
+          body:
+            - call: [argv.push, { at: [args, idx] }]
+            - set: [idx, { +: [idx, 1] }]
+      - return: [argv]
+
+- def:
+    name: start
+    args: [[envs, list<string>], [args, list<string>], [logname, string]]
+    return: process
+    body:
+      - decl: [argv, list<string>, { call: [hypnod_argv, envs, args] }]
+      - return: [{ call: [sys.exe, argv, { stdout: "${g_work}/${logname}.log", stderr: "${g_work}/${logname}.log" }] }]
+
+# The next connection within 30 s, or null.
+- def:
+    name: take_conn
+    args: [[srv, ws_handle]]
+    return: ws_handle
+    body:
+      - decl: [tries, i32, 0]
+      - while:
+          condition: { lt: [tries, 300] }
+          body:
+            - if: { condition: { eq: [{ call: [ws.poll_listener, srv, 100] }, 1] }, then: [{ return: [{ call: [ws.accept, srv] }] }] }
+            - set: [tries, { +: [tries, 1] }]
+      - return: [null]
+
+# The next frame within `wait_ms`, "" if none, "closed" if the agent left.
+- def:
+    name: frame
+    static_off: ["same_arg"]
+    args: [[conn, ws_handle], [wait_ms, i32]]
+    return: string
+    body:
+      - decl: [got, i32, { call: [ws.poll, conn, wait_ms] }]
+      - if: { condition: { lt: [got, 0] }, then: [{ return: ["closed"] }] }
+      - if: { condition: { eq: [got, 0] }, then: [{ return: [""] }] }
+      - decl: [msg, string, { call: [ws.recv, conn] }]
+      - if: { condition: { eq: [msg, null] }, then: [{ return: ["closed"] }] }
+      - return: [msg]
+
+# Frames until one of type `kind` for session `sid` ("" any) came, within
+# `wait_ms`; term.out data on the way is appended to g_out.  That frame is in
+# g_last ("" none).  `until_text`: also stop once g_out holds it.
+- def:
+    name: collect
+    static_off: ["str_cmp", "same_arg"]
+    args: [[conn, ws_handle], [kind, string], [sid, string], [until_text, string], [wait_ms, i32]]
+    body:
+      - set: [g_last, ""]
+      - decl: [deadline, i64, { +: [{ call: [time.mono_ms] }, wait_ms] }]
+      - while:
+          condition: { lt: [{ call: [time.mono_ms] }, deadline] }
+          body:
+            - decl: [msg, string, { call: [frame, conn, 100] }]
+            - if: { condition: { eq: [msg, "closed"] }, then: [{ return: [] }] }
+            - if:
+                condition: { gt: [msg.len, 0] }
+                then:
+                  - decl: [mkind, string, { call: [field, msg, "t"] }]
+                  - decl: [msid, string, { call: [field, msg, "sid"] }]
+                  - if:
+                      condition: { and: [{ eq: [mkind, "term.out"] }, { or: [{ eq: [sid, ""] }, { eq: [msid, sid] }] }] }
+                      then:
+                        - set: [g_out, "${g_out}${{ call: [base64.decode_str, { call: [field, msg, \"d\"] }] }}"]
+                  - if:
+                      condition: { and: [{ eq: [mkind, kind] }, { or: [{ eq: [sid, ""] }, { eq: [msid, sid] }] }] }
+                      then:
+                        - set: [g_last, msg]
+                        - return: []
+            - if:
+                condition: { and: [{ gt: [until_text.len, 0] }, { ge: [{ call: [g_out.index_of, until_text] }, 0] }] }
+                then:
+                  - return: []
+
+- def:
+    name: open_term
+    static_off: ["same_arg"]
+    args: [[conn, ws_handle], [sid, string], [until, i64]]
+    body:
+      - call: [ws.send, conn, "{\"t\":\"term.open\",\"sid\":\"${sid}\",\"cols\":100,\"rows\":30,\"until\":${until},\"who\":\"tester\"}"]
+
+- def:
+    name: type_in
+    static_off: ["same_arg"]
+    args: [[conn, ws_handle], [sid, string], [text, string]]
+    body:
+      - call: [ws.send, conn, "{\"t\":\"term.in\",\"sid\":\"${sid}\",\"d\":\"${{ call: [base64.encode, text] }}\"}"]
+
+- def:
+    name: file_mode
+    args: [[file, string]]
+    return: string
+    body:
+      - decl: [argv, list<string>, ["stat", "-c", "%a", file]]
+      - decl: [proc, process, { call: [sys.exe, argv, { capture: true }] }]
+      - call: [proc.wait]
+      - decl: [said, string, proc.stdout_buffer]
+      - return: [{ call: [said.trim] }]
+
+- def:
+    name: wait_exit
+    args: [[proc, process]]
+    return: string
+    body:
+      - decl: [code, i32, { call: [proc.wait] }]
+      - return: ["${code}"]
+
+# HY-02: enrollment, a second enrollment into the same dir, a refused code.
+- def:
+    name: enrolling
+    static_off: ["str_cmp"]
+    args: [[srv, ws_handle], [state, string], [kontor, string]]
+    body:
+      - print: ["enroll"]
+      - decl: [args, list<string>, ["enroll", state, kontor, "code-123", "--name", "probe", "--allow-terminal"]]
+      - decl: [none, list<string>, []]
+      - decl: [proc, process, { call: [start, none, args, "enroll"] }]
+      - decl: [conn, ws_handle, { call: [take_conn, srv] }]
+      - call: [check, "agent connected", { call: [holds, "${conn}", ""] }, "yes"]
+      - decl: [msg, string, { call: [frame, conn, 10000] }]
+      - call: [check, "enroll frame", { call: [field, msg, "t"] }, "enroll"]
+      - call: [check, "code sent", { call: [field, msg, "code"] }, "code-123"]
+      - call: [check, "name sent", { call: [field, msg, "name"] }, "probe"]
+      - call: [check, "proto 1", { call: [field, msg, "proto"] }, "1"]
+      - call: [check, "agent version", { call: [field, msg, "agent"] }, "0.1.0"]
+      - call: [check, "os given", { call: [holds, { call: [field, msg, "os"] }, "linux"] }, "yes"]
+      - call: [check, "arch given", { call: [holds, "x${{ call: [field, msg, \"arch\"] }}", "x_"] }, "no"]
+      - call: [ws.send, conn, "{\"t\":\"enrolled\",\"machine\":\"m-test-1\",\"secret\":\"s3cr3t-value\"}"]
+      - call: [check, "enroll exit code", { call: [wait_exit, proc] }, "0"]
+      - call: [ws.close, conn]
+      - decl: [mfile, string, "${state}/machine.json"]
+      - call: [check, "machine file mode", { call: [file_mode, mfile] }, "600"]
+      - call: [check, "state dir mode", { call: [file_mode, state] }, "700"]
+      - decl: [body, string, { call: [io.read_file, mfile] }]
+      - call: [check, "machine id stored", { call: [field, body, "machine"] }, "m-test-1"]
+      - call: [check, "secret stored", { call: [field, body, "secret"] }, "s3cr3t-value"]
+      - decl: [pol, string, { call: [io.read_file, "${state}/policy.json"] }]
+      - call: [check, "terminal allowed", { call: [field, pol, "terminal"] }, "true"]
+      - call: [check, "policy mode", { call: [file_mode, "${state}/policy.json"] }, "600"]
+      # A state dir that holds a machine is refused without connecting.
+      - decl: [again, process, { call: [start, none, args, "enroll2"] }]
+      - call: [check, "second enroll refused", { call: [wait_exit, again] }, "1"]
+      # A refused code leaves no machine file.
+      - decl: [state2, string, "${g_work}/state2"]
+      - decl: [args2, list<string>, ["enroll", state2, kontor, "wrong"]]
+      - decl: [proc2, process, { call: [start, none, args2, "enroll3"] }]
+      - decl: [conn2, ws_handle, { call: [take_conn, srv] }]
+      - call: [frame, conn2, 10000]
+      - call: [ws.send, conn2, "{\"t\":\"reject\",\"reason\":\"code\"}"]
+      - call: [check, "refused code exit 2", { call: [wait_exit, proc2] }, "2"]
+      - call: [ws.close, conn2]
+      - call: [check, "no machine file", { call: [holds, "${{ call: [io.exists, \"${state2}/machine.json\"] }}", "true"] }, "no"]
+      # HY-01: plain ws:// to another host is not even tried.
+      - decl: [args3, list<string>, ["enroll", "${g_work}/state3", "ws://10.255.255.1:9/", "c"]]
+      - decl: [proc3, process, { call: [start, none, args3, "enroll4"] }]
+      - call: [check, "ws:// elsewhere refused", { call: [wait_exit, proc3] }, "1"]
+      - call: [check, "says why", { call: [holds, { call: [io.read_file, "${g_work}/enroll4.log"] }, "only wss://"] }, "yes"]
+
+# HY-07 to HY-10 on one connection.
+- def:
+    name: terminals
+    static_off: ["str_cmp", "same_arg"]
+    args: [[conn, ws_handle]]
+    body:
+      - print: ["status and terminals"]
+      - call: [ws.send, conn, "{\"t\":\"status\",\"rq\":7}"]
+      - call: [collect, conn, "status", "", "", 10000]
+      - call: [check, "status rq", { call: [field, g_last, "rq"] }, "7"]
+      - decl: [mem_kb, i64, { call: [field, g_last, "mem_total_kb"] }]
+      - decl: [disk_kb, i64, { call: [field, g_last, "disk_total_kb"] }]
+      - call: [check, "status memory", "${{ gt: [mem_kb, 0] }}", "true"]
+      - call: [check, "status disk", "${{ gt: [disk_kb, 0] }}", "true"]
+      - call: [check, "status uptime", { call: [holds, g_last, "\"uptime_s\":"] }, "yes"]
+      - call: [check, "status sessions", { call: [field, g_last, "sessions"] }, "0"]
+      - decl: [now_s, i64, { "/": [{ call: [time.now] }, 1000] }]
+      - call: [open_term, conn, "s1", { +: [now_s, 120] }]
+      - call: [collect, conn, "term.opened", "s1", "", 10000]
+      - call: [check, "s1 opened", { call: [field, g_last, "sid"] }, "s1"]
+      - set: [g_out, ""]
+      - call: [type_in, conn, "s1", "stty size; echo hy-$((6*7))\n"]
+      - call: [collect, conn, "none", "s1", "hy-42", 10000]
+      - call: [check, "terminal size", { call: [holds, g_out, "30 100"] }, "yes"]
+      - call: [check, "shell ran the command", { call: [holds, g_out, "hy-42"] }, "yes"]
+      - set: [g_out, ""]
+      - call: [ws.send, conn, "{\"t\":\"term.resize\",\"sid\":\"s1\",\"cols\":120,\"rows\":40}"]
+      - call: [type_in, conn, "s1", "stty size\n"]
+      - call: [collect, conn, "none", "s1", "40 120", 10000]
+      - call: [check, "resized", { call: [holds, g_out, "40 120"] }, "yes"]
+      - call: [ws.send, conn, "{\"t\":\"status\",\"rq\":8}"]
+      - call: [collect, conn, "status", "", "", 10000]
+      - call: [check, "one session counted", { call: [field, g_last, "sessions"] }, "1"]
+      - call: [type_in, conn, "s1", "exit 4\n"]
+      - call: [collect, conn, "term.exit", "s1", "", 10000]
+      - call: [check, "exit code", { call: [field, g_last, "code"] }, "4"]
+      - call: [check, "exit reason", { call: [field, g_last, "reason"] }, "exit"]
+      # Refusals (HY-08).
+      - call: [open_term, conn, "s2", { -: [now_s, 5] }]
+      - call: [collect, conn, "term.error", "s2", "", 10000]
+      - call: [check, "past until refused", { call: [field, g_last, "reason"] }, "expiry"]
+      - call: [open_term, conn, "s2", { +: [now_s, 999999] }]
+      - call: [collect, conn, "term.error", "s2", "", 10000]
+      - call: [check, "far until refused", { call: [field, g_last, "reason"] }, "expiry"]
+      - call: [ws.send, conn, "{\"t\":\"term.open\",\"sid\":\"s2\",\"cols\":80,\"rows\":24}"]
+      - call: [collect, conn, "term.error", "s2", "", 10000]
+      - call: [check, "missing until refused", { call: [field, g_last, "reason"] }, "expiry"]
+      - call: [open_term, conn, "bad id", { +: [now_s, 60] }]
+      - call: [collect, conn, "term.error", "bad id", "", 10000]
+      - call: [check, "bad sid refused", { call: [field, g_last, "reason"] }, "sid"]
+      # term.close (HY-10) and the session limit (policy max_sessions 2).
+      - call: [open_term, conn, "s3", { +: [now_s, 60] }]
+      - call: [collect, conn, "term.opened", "s3", "", 10000]
+      - call: [check, "s3 opened", { call: [field, g_last, "sid"] }, "s3"]
+      - call: [open_term, conn, "s3", { +: [now_s, 60] }]
+      - call: [collect, conn, "term.error", "s3", "", 10000]
+      - call: [check, "sid in use refused", { call: [field, g_last, "reason"] }, "sid"]
+      - call: [open_term, conn, "s4", { +: [now_s, 3] }]
+      - call: [collect, conn, "term.opened", "s4", "", 10000]
+      - call: [check, "s4 opened", { call: [field, g_last, "sid"] }, "s4"]
+      - call: [open_term, conn, "s5", { +: [now_s, 60] }]
+      - call: [collect, conn, "term.error", "s5", "", 10000]
+      - call: [check, "limit refused", { call: [field, g_last, "reason"] }, "busy"]
+      - call: [ws.send, conn, "{\"t\":\"term.close\",\"sid\":\"s3\"}"]
+      - call: [collect, conn, "term.exit", "s3", "", 10000]
+      - call: [check, "closed reason", { call: [field, g_last, "reason"] }, "closed"]
+      # s4 runs out (HY-10 expired).
+      - call: [collect, conn, "term.exit", "s4", "", 15000]
+      - call: [check, "expired reason", { call: [field, g_last, "reason"] }, "expired"]
+      # Unknown sessions are ignored; the agent still answers.
+      - call: [type_in, conn, "nope", "x"]
+      - call: [ws.send, conn, "{\"t\":\"status\",\"rq\":9}"]
+      - call: [collect, conn, "status", "", "", 10000]
+      - call: [check, "still answering", { call: [field, g_last, "rq"] }, "9"]
+      - call: [check, "no session left", { call: [field, g_last, "sessions"] }, "0"]
+
+- def:
+    name: hello_ok
+    static_off: ["str_cmp", "same_arg"]
+    args: [[conn, ws_handle], [label, string]]
+    body:
+      - decl: [msg, string, { call: [frame, conn, 10000] }]
+      - call: [check, "${label}: hello", { call: [field, msg, "t"] }, "hello"]
+      - call: [check, "${label}: machine", { call: [field, msg, "machine"] }, "m-test-1"]
+      - call: [check, "${label}: secret", { call: [field, msg, "secret"] }, "s3cr3t-value"]
+      - call: [check, "${label}: caps", { call: [field, msg, "caps"] }, "[\"status\",\"terminal\"]"]
+      - call: [ws.send, conn, "{\"t\":\"welcome\"}"]
+
+- def:
+    name: main
+    static_off: ["str_cmp"]
+    args: []
+    return: i32
+    body:
+      - decl: [envm, map<string:string>, sys.env]
+      - if: { condition: { call: [envm.has, "AIML_BIN"] }, then: [{ set: [g_aiml, { call: [envm.get, "AIML_BIN"] }] }] }
+      - if: { condition: { call: [envm.has, "HYPNOD_BIN"] }, then: [{ set: [g_hypnod, { call: [envm.get, "HYPNOD_BIN"] }] }] }
+      - if: { condition: { call: [envm.has, "PORT"] }, then: [{ set: [g_port, { call: [envm.get, "PORT"] }] }] }
+      - decl: [tmpdir, string, "/tmp"]
+      - if: { condition: { call: [envm.has, "TMPDIR"] }, then: [{ set: [tmpdir, { call: [envm.get, "TMPDIR"] }] }] }
+      - set: [g_work, "${tmpdir}/hypno_agent_${{ call: [time.now] }}"]
+      - call: [io.mkdir_all, g_work]
+      - decl: [srv, ws_handle, { call: [ws.server, "127.0.0.1", g_port] }]
+      - if:
+          condition: { eq: [srv, null] }
+          then:
+            - print: ["hypno_agent: port ${g_port} is busy"]
+            - return: [1]
+      - decl: [kontor, string, "ws://127.0.0.1:${g_port}"]
+      - decl: [state, string, "${g_work}/state"]
+      - call: [enrolling, srv, state, kontor]
+      # Two sessions at most, for the limit check.
+      - decl: [pol, string, { call: [io.read_file, "${state}/policy.json"] }]
+      - call: [io.write_file, "${state}/policy.json", { call: [pol.replace, "\"max_sessions\":4", "\"max_sessions\":2"] }]
+      - print: ["run"]
+      - decl: [envs, list<string>, ["HYPNO_RETRY_MS=100"]]
+      - decl: [args, list<string>, ["run", state]]
+      - decl: [agent, process, { call: [start, envs, args, "run"] }]
+      - decl: [conn, ws_handle, { call: [take_conn, srv] }]
+      - call: [hello_ok, conn, "first"]
+      - call: [terminals, conn]
+      # HY-05: the agent comes back after the connection is cut.
+      - print: ["reconnect"]
+      - call: [ws.close, conn]
+      - decl: [conn2, ws_handle, { call: [take_conn, srv] }]
+      - call: [hello_ok, conn2, "again"]
+      # A rejected hello with another reason is retried.
+      - call: [ws.close, conn2]
+      - decl: [conn3, ws_handle, { call: [take_conn, srv] }]
+      - call: [frame, conn3, 10000]
+      - call: [ws.send, conn3, "{\"t\":\"reject\",\"reason\":\"busy\"}"]
+      - decl: [conn4, ws_handle, { call: [take_conn, srv] }]
+      - call: [hello_ok, conn4, "after busy"]
+      # HY-11: revoke ends the agent for good.
+      - print: ["revoke"]
+      - call: [open_term, conn4, "s9", { +: [{ "/": [{ call: [time.now] }, 1000] }, 60] }]
+      - call: [collect, conn4, "term.opened", "s9", "", 10000]
+      - call: [ws.send, conn4, "{\"t\":\"revoke\"}"]
+      - call: [collect, conn4, "term.exit", "s9", "", 10000]
+      - call: [check, "session ended on revoke", { call: [field, g_last, "sid"] }, "s9"]
+      - call: [check, "revoked exit 3", { call: [wait_exit, agent] }, "3"]
+      - call: [ws.close, conn4]
+      - decl: [mbody, string, { call: [io.read_file, "${state}/machine.json"] }]
+      - call: [check, "marked revoked", { call: [field, mbody, "revoked"] }, "true"]
+      - call: [check, "secret dropped", { call: [holds, mbody, "s3cr3t"] }, "no"]
+      - decl: [rerun, process, { call: [start, envs, args, "rerun"] }]
+      - call: [check, "revoked stays down", { call: [wait_exit, rerun] }, "3"]
+      # HY-12: the log has the sessions, not their content or the secret.
+      - decl: [log, string, { call: [io.read_file, "${g_work}/run.log"] }]
+      - call: [check, "log has sessions", { call: [holds, log, "terminal s1 opened for tester"] }, "yes"]
+      - call: [check, "log without output", { call: [holds, log, "hy-42"] }, "no"]
+      - call: [check, "log without input", { call: [holds, log, "stty"] }, "no"]
+      - call: [check, "log without secret", { call: [holds, log, "s3cr3t"] }, "no"]
+      # HY-04: a hello rejected as unknown stops the agent too.
+      - decl: [state4, string, "${g_work}/state4"]
+      - call: [io.mkdir_all, state4]
+      - call: [io.write_file, "${state4}/machine.json", "{\"kontor\":\"${kontor}\",\"machine\":\"m-gone\",\"secret\":\"x1\"}"]
+      - decl: [args4, list<string>, ["run", state4]]
+      - decl: [gone, process, { call: [start, envs, args4, "gone"] }]
+      - decl: [conn5, ws_handle, { call: [take_conn, srv] }]
+      - decl: [hello5, string, { call: [frame, conn5, 10000] }]
+      - call: [check, "no terminal in caps", { call: [field, hello5, "caps"] }, "[\"status\"]"]
+      - call: [ws.send, conn5, "{\"t\":\"reject\",\"reason\":\"unknown\"}"]
+      - call: [check, "unknown exit 3", { call: [wait_exit, gone] }, "3"]
+      - call: [ws.close, conn5]
+      - call: [ws.close, srv]
+      - print: ["hypno_agent: ${g_passes} passed, ${g_fails} failed"]
+      - if:
+          condition: { eq: [g_fails, 0] }
+          then:
+            - call: [io.remove_all, g_work]
+          else:
+            - print: ["  files and agent logs: ${g_work}"]
+            - return: [1]
+      - return: [0]
