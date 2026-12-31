@@ -14,7 +14,6 @@
             "Service": {
                 "WorkingDirectory": "$AIML_VENV/..",
                 "ExecStart": "$AIML_VENV/bin/hypnod run $AIML_VENV/../hypno-state",
-                "ReadWritePaths": ["$AIML_VENV/../hypno-state", "$AIML_VENV/../logs"],
                 "StandardOutput": "append:$AIML_VENV/../logs/hypnod.log",
                 "StandardError": "append:$AIML_VENV/../logs/hypnod.log",
                 "Restart": "on-failure",

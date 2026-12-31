@@ -18,7 +18,10 @@ hypnod qr <host:port> <token-file> [--svg <file>]   # login QR code for the phon
 
 As a service: `aiml venv install hypnod --path <this folder>`, enroll into
 `<venv>/../hypno-state`, then `aiml venv service install hypnod`. Exit code 3
-(revoked or unknown machine) is not restarted.
+(revoked or unknown machine) is not restarted. The unit has no sandboxing
+(`ReadWritePaths` and the like): in a user service systemd puts it into a
+user namespace where root is unmapped, and `sudo` in a Hypno terminal then
+fails with "sudo must be owned by uid 0".
 
 Kontor's side is in `../lib/hypno_hub.aiml` (stage 2, `hypno: { port: … }` in
 kontor.yaml). The test
