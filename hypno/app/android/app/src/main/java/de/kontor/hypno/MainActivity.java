@@ -1,6 +1,8 @@
 package de.kontor.hypno;
 
 import android.app.Activity;
+import android.content.Intent;
+import android.net.Uri;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -22,7 +24,18 @@ import androidx.webkit.WebViewAssetLoader;
  * ignores adjustResize and the keyboard would cover the cursor line.
  */
 public class MainActivity extends Activity {
+    private static final String PAGE = "https://appassets.androidplatform.net/assets/web/hypno_web.html";
     private WebView web;
+    /** Login link (hypno://login?...) from the QR code, until the page took it. */
+    private volatile String pending = "";
+
+    private static String linkOf(Intent intent) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) {
+            return "";
+        }
+        Uri data = intent.getData();
+        return data == null ? "" : data.toString();
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -46,8 +59,9 @@ public class MainActivity extends Activity {
         web.setFocusableInTouchMode(true);
         web.addJavascriptInterface(new Keyboard(), "AndroidKeyboard");
         setContentView(web);
-        if (savedInstanceState == null) {
-            web.loadUrl("https://appassets.androidplatform.net/assets/web/hypno_web.html");
+        pending = linkOf(getIntent());
+        if (savedInstanceState == null || !pending.isEmpty()) {
+            web.loadUrl(PAGE);
         } else {
             web.restoreState(savedInstanceState);
         }
@@ -82,6 +96,14 @@ public class MainActivity extends Activity {
             });
         }
 
+        /** The login link once; later calls give "". */
+        @JavascriptInterface
+        public String link() {
+            String out = pending;
+            pending = "";
+            return out;
+        }
+
         @JavascriptInterface
         public String clipboard() {
             ClipboardManager clip = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -94,6 +116,18 @@ public class MainActivity extends Activity {
             }
             CharSequence text = data.getItemAt(0).coerceToText(MainActivity.this);
             return text == null ? "" : text.toString();
+        }
+    }
+
+    /** A scanned link while the app runs: the page starts again and takes it. */
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String link = linkOf(intent);
+        if (!link.isEmpty()) {
+            pending = link;
+            web.loadUrl(PAGE);
         }
     }
 

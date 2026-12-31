@@ -355,6 +355,14 @@ none: frames are read by `lib/frame.aiml`.
   file at build time, Kontor's own CA. A fixed signing key so updates
   install over the old app; it stays out of the (public) repo, in
   `<venv>/hypno-apk/` (`hypno.keystore`, password in `hypno.pass`).
+- **HA-09 QR login.** `hypnod qr <host:port> <token-file> [--svg <file>]`
+  shows `hypno://login?server=<host:port>&token=<token>` as a QR code
+  (byte mode, level M, versions 1 to 10; `hypno/lib/qr.aiml`) in the
+  terminal. The APK registers the `hypno://login` link, so the phone's
+  camera opens the app with it; the activity hands the link to the page
+  once (`AndroidKeyboard.link()`), the page stores server and token and
+  sets `hypno.go`, and the app connects once after start. The code is the
+  token: it is shown only on request and never stored by hypnod.
 
 ```bash
 # in hypno/app, with the venv's aiml

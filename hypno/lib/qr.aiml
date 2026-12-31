@@ -1,0 +1,740 @@
+# QR code after ISO/IEC 18004: byte mode, error correction level M,
+# versions 1 to 10 (up to 213 bytes).  `hypnod qr` shows the login link for
+# the phone with it (HA-09).  The steps follow the standard in
+# the order of Nayuki's well-known reference generator: data bits, Reed-
+# Solomon blocks, function patterns, zigzag placement, mask by penalty.
+# aiml has no bit operators, so xor and shifts are done with / and %.
+
+- namespace: hypno.qr
+
+# a xor b for non-negative numbers
+- def:
+    name: bxor
+    args: [[one, i32], [two, i32]]
+    return: i32
+    body:
+      - decl: [left, i32, one]
+      - decl: [right, i32, two]
+      - decl: [out, i32, 0]
+      - decl: [bit, i32, 1]
+      - while:
+          condition: { or: [{ gt: [left, 0] }, { gt: [right, 0] }] }
+          body:
+            - if: { condition: { neq: [{ "%": [left, 2] }, { "%": [right, 2] }] }, then: [{ set: [out, { +: [out, bit] }] }] }
+            - set: [left, { /: [left, 2] }]
+            - set: [right, { /: [right, 2] }]
+            - set: [bit, { "*": [bit, 2] }]
+      - return: [out]
+
+- def:
+    name: iabs
+    args: [[val, i32]]
+    return: i32
+    body:
+      - if: { condition: { lt: [val, 0] }, then: [{ return: [{ -: [0, val] }] }] }
+      - return: [val]
+
+# bit `idx` of `val`
+- def:
+    name: bit_of
+    args: [[val, i32], [idx, i32]]
+    return: i32
+    body:
+      - decl: [rest, i32, val]
+      - decl: [num, i32, 0]
+      - while:
+          condition: { lt: [num, idx] }
+          body:
+            - set: [rest, { /: [rest, 2] }]
+            - set: [num, { +: [num, 1] }]
+      - return: [{ "%": [rest, 2] }]
+
+- class:
+    name: Code
+    members:
+      - [size, i32, 0, { access: public }]
+      - [version, i32, 0, { access: public }]
+      - [mask, i32, -1, { access: public }]
+      # 1 dark, 0 light, row by row
+      - [mods, list<i32>, [], { access: public }]
+      - [func, list<i32>, []]
+      - [gexp, list<i32>, []]
+      - [glog, list<i32>, []]
+      - [buf, list<i32>, []]
+    methods:
+      # GF(256) with the polynomial 0x11D
+      - def:
+          name: field_setup
+          body:
+            - call: [<.gexp.clear]
+            - call: [<.glog.clear]
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, 256] }
+                body:
+                  - call: [<.glog.push, 0]
+                  - set: [num, { +: [num, 1] }]
+            - decl: [val, i32, 1]
+            - set: [num, 0]
+            - while:
+                condition: { lt: [num, 255] }
+                body:
+                  - call: [<.gexp.push, val]
+                  - idx: [<.glog, val, num]
+                  - set: [val, { "*": [val, 2] }]
+                  - if: { condition: { ge: [val, 256] }, then: [{ set: [val, { call: [hypno.qr.bxor, val, 285] }] }] }
+                  - set: [num, { +: [num, 1] }]
+
+      - def:
+          name: gmul
+          args: [[one, i32], [two, i32]]
+          return: i32
+          body:
+            - if: { condition: { or: [{ eq: [one, 0] }, { eq: [two, 0] }] }, then: [{ return: [0] }] }
+            - return: [{ at: [<.gexp, { "%": [{ +: [{ at: [<.glog, one] }, { at: [<.glog, two] }] }, 255] }] }]
+
+      # Reed-Solomon remainder of `data` for `degree` check words
+      - def:
+          name: check_words
+          args: [[data, list<i32>], [degree, i32]]
+          return: list<i32>
+          body:
+            - decl: [divisor, list<i32>, []]
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, degree] }
+                body:
+                  - call: [divisor.push, 0]
+                  - set: [num, { +: [num, 1] }]
+            - idx: [divisor, { -: [degree, 1] }, 1]
+            - decl: [root, i32, 1]
+            - decl: [step, i32, 0]
+            - while:
+                condition: { lt: [step, degree] }
+                body:
+                  - decl: [pos, i32, 0]
+                  - while:
+                      condition: { lt: [pos, degree] }
+                      body:
+                        - decl: [val, i32, { call: [<.gmul, { at: [divisor, pos] }, root] }]
+                        - if: { condition: { lt: [{ +: [pos, 1] }, degree] }, then: [{ set: [val, { call: [hypno.qr.bxor, val, { at: [divisor, { +: [pos, 1] }] }] }] }] }
+                        - idx: [divisor, pos, val]
+                        - set: [pos, { +: [pos, 1] }]
+                  - set: [root, { call: [<.gmul, root, 2] }]
+                  - set: [step, { +: [step, 1] }]
+            - decl: [out, list<i32>, []]
+            - set: [num, 0]
+            - while:
+                condition: { lt: [num, degree] }
+                body:
+                  - call: [out.push, 0]
+                  - set: [num, { +: [num, 1] }]
+            - decl: [didx, i32, 0]
+            - while:
+                condition: { lt: [didx, data.len] }
+                body:
+                  - decl: [factor, i32, { call: [hypno.qr.bxor, { at: [data, didx] }, { at: [out, 0] }] }]
+                  - call: [out.remove, 0]
+                  - call: [out.push, 0]
+                  - decl: [pos, i32, 0]
+                  - while:
+                      condition: { lt: [pos, degree] }
+                      body:
+                        - idx: [out, pos, { call: [hypno.qr.bxor, { at: [out, pos] }, { call: [<.gmul, { at: [divisor, pos] }, factor] }] }]
+                        - set: [pos, { +: [pos, 1] }]
+                  - set: [didx, { +: [didx, 1] }]
+            - return: [out]
+
+      # Level M tables for versions 1..10
+      - def:
+          name: total_words
+          args: [[ver, i32]]
+          return: i32
+          body:
+            - decl: [tab, list<i32>, [26, 44, 70, 100, 134, 172, 196, 242, 292, 346]]
+            - return: [{ at: [tab, { -: [ver, 1] }] }]
+
+      - def:
+          name: check_len
+          args: [[ver, i32]]
+          return: i32
+          body:
+            - decl: [tab, list<i32>, [10, 16, 26, 18, 24, 16, 18, 22, 22, 26]]
+            - return: [{ at: [tab, { -: [ver, 1] }] }]
+
+      - def:
+          name: block_count
+          args: [[ver, i32]]
+          return: i32
+          body:
+            - decl: [tab, list<i32>, [1, 1, 1, 2, 2, 4, 4, 4, 5, 5]]
+            - return: [{ at: [tab, { -: [ver, 1] }] }]
+
+      - def:
+          name: data_words
+          args: [[ver, i32]]
+          return: i32
+          body:
+            - return: [{ -: [{ call: [<.total_words, ver] }, { "*": [{ call: [<.check_len, ver] }, { call: [<.block_count, ver] }] }] }]
+
+      - def:
+          name: align_at
+          args: [[ver, i32]]
+          return: list<i32>
+          body:
+            - decl: [out, list<i32>, []]
+            - if: { condition: { eq: [ver, 1] }, then: [{ return: [out] }] }
+            - call: [out.push, 6]
+            - if: { condition: { ge: [ver, 7] }, then: [{ call: [out.push, { +: [{ "*": [{ -: [ver, 7] }, 2] }, 22] }] }] }
+            - decl: [last, i32, { +: [{ "*": [ver, 4] }, 10] }]
+            - if: { condition: { eq: [ver, 7] }, then: [{ set: [last, 38] }] }
+            - if: { condition: { eq: [ver, 8] }, then: [{ set: [last, 42] }] }
+            - if: { condition: { eq: [ver, 9] }, then: [{ set: [last, 46] }] }
+            - if: { condition: { eq: [ver, 10] }, then: [{ set: [last, 50] }] }
+            - call: [out.push, last]
+            - return: [out]
+
+      - def:
+          name: put
+          args: [[col, i32], [row, i32], [dark, i32], [fixed, i32]]
+          body:
+            - decl: [pos, i32, { +: [{ "*": [row, <.size] }, col] }]
+            - idx: [<.mods, pos, dark]
+            - if: { condition: { eq: [fixed, 1] }, then: [{ idx: [<.func, pos, 1] }] }
+
+      - def:
+          name: dark_at
+          access: public
+          args: [[col, i32], [row, i32]]
+          return: i32
+          body:
+            - if: { condition: { or: [{ lt: [col, 0] }, { lt: [row, 0] }, { ge: [col, <.size] }, { ge: [row, <.size] }] }, then: [{ return: [0] }] }
+            - return: [{ at: [<.mods, { +: [{ "*": [row, <.size] }, col] }] }]
+
+      - def:
+          name: finder
+          args: [[mid_x, i32], [mid_y, i32]]
+          body:
+            - decl: [dyy, i32, -4]
+            - while:
+                condition: { le: [dyy, 4] }
+                body:
+                  - decl: [dxx, i32, -4]
+                  - while:
+                      condition: { le: [dxx, 4] }
+                      body:
+                        - decl: [far, i32, { call: [hypno.qr.iabs, dxx] }]
+                        - if: { condition: { gt: [{ call: [hypno.qr.iabs, dyy] }, far] }, then: [{ set: [far, { call: [hypno.qr.iabs, dyy] }] }] }
+                        - decl: [col, i32, { +: [mid_x, dxx] }]
+                        - decl: [row, i32, { +: [mid_y, dyy] }]
+                        - if:
+                            condition: { and: [{ ge: [col, 0] }, { ge: [row, 0] }, { lt: [col, <.size] }, { lt: [row, <.size] }] }
+                            then:
+                              - decl: [dark, i32, 1]
+                              - if: { condition: { or: [{ eq: [far, 2] }, { eq: [far, 4] }] }, then: [{ set: [dark, 0] }] }
+                              - call: [<.put, col, row, dark, 1]
+                        - set: [dxx, { +: [dxx, 1] }]
+                  - set: [dyy, { +: [dyy, 1] }]
+
+      - def:
+          name: alignment
+          args: [[mid_x, i32], [mid_y, i32]]
+          body:
+            - decl: [dyy, i32, -2]
+            - while:
+                condition: { le: [dyy, 2] }
+                body:
+                  - decl: [dxx, i32, -2]
+                  - while:
+                      condition: { le: [dxx, 2] }
+                      body:
+                        - decl: [far, i32, { call: [hypno.qr.iabs, dxx] }]
+                        - if: { condition: { gt: [{ call: [hypno.qr.iabs, dyy] }, far] }, then: [{ set: [far, { call: [hypno.qr.iabs, dyy] }] }] }
+                        - decl: [dark, i32, 1]
+                        - if: { condition: { eq: [far, 1] }, then: [{ set: [dark, 0] }] }
+                        - call: [<.put, { +: [mid_x, dxx] }, { +: [mid_y, dyy] }, dark, 1]
+                        - set: [dxx, { +: [dxx, 1] }]
+                  - set: [dyy, { +: [dyy, 1] }]
+
+      # format information for level M (bits 00) and mask `msk`
+      - def:
+          name: format_bits
+          args: [[msk, i32]]
+          body:
+            - decl: [rem, i32, msk]
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, 10] }
+                body:
+                  - decl: [high, i32, { /: [rem, 512] }]
+                  - set: [rem, { "*": [{ "%": [rem, 512] }, 2] }]
+                  - if: { condition: { eq: [high, 1] }, then: [{ set: [rem, { call: [hypno.qr.bxor, rem, 311] }] }] }
+                  - set: [num, { +: [num, 1] }]
+            - decl: [bits, i32, { call: [hypno.qr.bxor, { +: [{ "*": [msk, 1024] }, rem] }, 21522] }]
+            - decl: [last, i32, { -: [<.size, 1] }]
+            - set: [num, 0]
+            - while:
+                condition: { le: [num, 5] }
+                body:
+                  - call: [<.put, 8, num, { call: [hypno.qr.bit_of, bits, num] }, 1]
+                  - set: [num, { +: [num, 1] }]
+            - call: [<.put, 8, 7, { call: [hypno.qr.bit_of, bits, 6] }, 1]
+            - call: [<.put, 8, 8, { call: [hypno.qr.bit_of, bits, 7] }, 1]
+            - call: [<.put, 7, 8, { call: [hypno.qr.bit_of, bits, 8] }, 1]
+            - set: [num, 9]
+            - while:
+                condition: { lt: [num, 15] }
+                body:
+                  - call: [<.put, { -: [14, num] }, 8, { call: [hypno.qr.bit_of, bits, num] }, 1]
+                  - set: [num, { +: [num, 1] }]
+            - set: [num, 0]
+            - while:
+                condition: { lt: [num, 8] }
+                body:
+                  - call: [<.put, { -: [last, num] }, 8, { call: [hypno.qr.bit_of, bits, num] }, 1]
+                  - set: [num, { +: [num, 1] }]
+            - set: [num, 8]
+            - while:
+                condition: { lt: [num, 15] }
+                body:
+                  - call: [<.put, 8, { +: [{ -: [<.size, 15] }, num] }, { call: [hypno.qr.bit_of, bits, num] }, 1]
+                  - set: [num, { +: [num, 1] }]
+            - call: [<.put, 8, { -: [<.size, 8] }, 1, 1]
+
+      - def:
+          name: version_bits
+          body:
+            - if: { condition: { lt: [<.version, 7] }, then: [{ return }] }
+            - decl: [rem, i32, <.version]
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, 12] }
+                body:
+                  - decl: [high, i32, { /: [rem, 2048] }]
+                  - set: [rem, { "*": [{ "%": [rem, 2048] }, 2] }]
+                  - if: { condition: { eq: [high, 1] }, then: [{ set: [rem, { call: [hypno.qr.bxor, rem, 3877] }] }] }
+                  - set: [num, { +: [num, 1] }]
+            - decl: [bits, i32, { +: [{ "*": [<.version, 4096] }, rem] }]
+            - set: [num, 0]
+            - while:
+                condition: { lt: [num, 18] }
+                body:
+                  - decl: [dark, i32, { call: [hypno.qr.bit_of, bits, num] }]
+                  - decl: [far, i32, { +: [{ -: [<.size, 11] }, { "%": [num, 3] }] }]
+                  - decl: [near, i32, { /: [num, 3] }]
+                  - call: [<.put, far, near, dark, 1]
+                  - call: [<.put, near, far, dark, 1]
+                  - set: [num, { +: [num, 1] }]
+
+      - def:
+          name: patterns
+          body:
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, <.size] }
+                body:
+                  - decl: [dark, i32, 0]
+                  - if: { condition: { eq: [{ "%": [num, 2] }, 0] }, then: [{ set: [dark, 1] }] }
+                  - call: [<.put, 6, num, dark, 1]
+                  - call: [<.put, num, 6, dark, 1]
+                  - set: [num, { +: [num, 1] }]
+            - call: [<.finder, 3, 3]
+            - call: [<.finder, { -: [<.size, 4] }, 3]
+            - call: [<.finder, 3, { -: [<.size, 4] }]
+            - decl: [spots, list<i32>, { call: [<.align_at, <.version] }]
+            - decl: [last, i32, { -: [spots.len, 1] }]
+            - decl: [one, i32, 0]
+            - while:
+                condition: { lt: [one, spots.len] }
+                body:
+                  - decl: [two, i32, 0]
+                  - while:
+                      condition: { lt: [two, spots.len] }
+                      body:
+                        - decl: [skip, i32, 0]
+                        - if: { condition: { and: [{ eq: [one, 0] }, { eq: [two, 0] }] }, then: [{ set: [skip, 1] }] }
+                        - if: { condition: { and: [{ eq: [one, 0] }, { eq: [two, last] }] }, then: [{ set: [skip, 1] }] }
+                        - if: { condition: { and: [{ eq: [one, last] }, { eq: [two, 0] }] }, then: [{ set: [skip, 1] }] }
+                        - if: { condition: { eq: [skip, 0] }, then: [{ call: [<.alignment, { at: [spots, one] }, { at: [spots, two] }] }] }
+                        - set: [two, { +: [two, 1] }]
+                  - set: [one, { +: [one, 1] }]
+            # reserve the format areas, written per mask later
+            - call: [<.format_bits, 0]
+            - call: [<.version_bits]
+
+      # zigzag placement of the codeword bits
+      - def:
+          name: place
+          args: [[bits, list<i32>]]
+          body:
+            - decl: [used, i32, 0]
+            - decl: [right, i32, { -: [<.size, 1] }]
+            - while:
+                condition: { ge: [right, 1] }
+                body:
+                  - if: { condition: { eq: [right, 6] }, then: [{ set: [right, 5] }] }
+                  - decl: [upward, i32, 0]
+                  - if: { condition: { eq: [{ "%": [{ /: [{ +: [right, 1] }, 2] }, 2] }, 0] }, then: [{ set: [upward, 1] }] }
+                  - decl: [vert, i32, 0]
+                  - while:
+                      condition: { lt: [vert, <.size] }
+                      body:
+                        - decl: [side, i32, 0]
+                        - while:
+                            condition: { lt: [side, 2] }
+                            body:
+                              - decl: [col, i32, { -: [right, side] }]
+                              - decl: [row, i32, vert]
+                              - if: { condition: { eq: [upward, 1] }, then: [{ set: [row, { -: [{ -: [<.size, 1] }, vert] }] }] }
+                              - decl: [pos, i32, { +: [{ "*": [row, <.size] }, col] }]
+                              - if:
+                                  condition: { and: [{ eq: [{ at: [<.func, pos] }, 0] }, { lt: [used, bits.len] }] }
+                                  then:
+                                    - idx: [<.mods, pos, { at: [bits, used] }]
+                                    - set: [used, { +: [used, 1] }]
+                              - set: [side, { +: [side, 1] }]
+                        - set: [vert, { +: [vert, 1] }]
+                  - set: [right, { -: [right, 2] }]
+
+      - def:
+          name: mask_hit
+          args: [[msk, i32], [col, i32], [row, i32]]
+          return: i32
+          body:
+            - decl: [val, i32, 1]
+            - if: { condition: { eq: [msk, 0] }, then: [{ set: [val, { "%": [{ +: [col, row] }, 2] }] }] }
+            - if: { condition: { eq: [msk, 1] }, then: [{ set: [val, { "%": [row, 2] }] }] }
+            - if: { condition: { eq: [msk, 2] }, then: [{ set: [val, { "%": [col, 3] }] }] }
+            - if: { condition: { eq: [msk, 3] }, then: [{ set: [val, { "%": [{ +: [col, row] }, 3] }] }] }
+            - if: { condition: { eq: [msk, 4] }, then: [{ set: [val, { "%": [{ +: [{ /: [col, 3] }, { /: [row, 2] }] }, 2] }] }] }
+            - decl: [prod, i32, { "*": [col, row] }]
+            - if: { condition: { eq: [msk, 5] }, then: [{ set: [val, { +: [{ "%": [prod, 2] }, { "%": [prod, 3] }] }] }] }
+            - if: { condition: { eq: [msk, 6] }, then: [{ set: [val, { "%": [{ +: [{ "%": [prod, 2] }, { "%": [prod, 3] }] }, 2] }] }] }
+            - if: { condition: { eq: [msk, 7] }, then: [{ set: [val, { "%": [{ +: [{ "%": [{ +: [col, row] }, 2] }, { "%": [prod, 3] }] }, 2] }] }] }
+            - if: { condition: { eq: [val, 0] }, then: [{ return: [1] }] }
+            - return: [0]
+
+      # flips the data modules under mask `msk` (applying twice undoes it)
+      - def:
+          name: apply_mask
+          args: [[msk, i32]]
+          body:
+            - decl: [row, i32, 0]
+            - while:
+                condition: { lt: [row, <.size] }
+                body:
+                  - decl: [col, i32, 0]
+                  - while:
+                      condition: { lt: [col, <.size] }
+                      body:
+                        - decl: [pos, i32, { +: [{ "*": [row, <.size] }, col] }]
+                        - if:
+                            condition: { and: [{ eq: [{ at: [<.func, pos] }, 0] }, { eq: [{ call: [<.mask_hit, msk, col, row] }, 1] }] }
+                            then:
+                              - idx: [<.mods, pos, { -: [1, { at: [<.mods, pos] }] }]
+                        - set: [col, { +: [col, 1] }]
+                  - set: [row, { +: [row, 1] }]
+
+      # penalty rules 1 (runs), 2 (2x2 blocks) and 4 (balance)
+      - def:
+          name: penalty
+          return: i32
+          body:
+            - decl: [out, i32, 0]
+            - decl: [dark, i32, 0]
+            - decl: [one, i32, 0]
+            - while:
+                condition: { lt: [one, <.size] }
+                body:
+                  - decl: [run_h, i32, 0]
+                  - decl: [run_v, i32, 0]
+                  - decl: [last_h, i32, -1]
+                  - decl: [last_v, i32, -1]
+                  - decl: [two, i32, 0]
+                  - while:
+                      condition: { lt: [two, <.size] }
+                      body:
+                        - decl: [here_h, i32, { call: [<.dark_at, two, one] }]
+                        - decl: [here_v, i32, { call: [<.dark_at, one, two] }]
+                        - set: [dark, { +: [dark, here_h] }]
+                        - if: { condition: { eq: [here_h, last_h] }, then: [{ set: [run_h, { +: [run_h, 1] }] }], else: [{ set: [run_h, 1] }, { set: [last_h, here_h] }] }
+                        - if: { condition: { eq: [run_h, 5] }, then: [{ set: [out, { +: [out, 3] }] }] }
+                        - if: { condition: { gt: [run_h, 5] }, then: [{ set: [out, { +: [out, 1] }] }] }
+                        - if: { condition: { eq: [here_v, last_v] }, then: [{ set: [run_v, { +: [run_v, 1] }] }], else: [{ set: [run_v, 1] }, { set: [last_v, here_v] }] }
+                        - if: { condition: { eq: [run_v, 5] }, then: [{ set: [out, { +: [out, 3] }] }] }
+                        - if: { condition: { gt: [run_v, 5] }, then: [{ set: [out, { +: [out, 1] }] }] }
+                        - if:
+                            condition: { and: [{ lt: [one, { -: [<.size, 1] }] }, { lt: [two, { -: [<.size, 1] }] }] }
+                            then:
+                              - decl: [sum, i32, { +: [here_h, { call: [<.dark_at, { +: [two, 1] }, one] }, { call: [<.dark_at, two, { +: [one, 1] }] }] }]
+                              - set: [sum, { +: [sum, { call: [<.dark_at, { +: [two, 1] }, { +: [one, 1] }] }] }]
+                              - if: { condition: { or: [{ eq: [sum, 0] }, { eq: [sum, 4] }] }, then: [{ set: [out, { +: [out, 3] }] }] }
+                        - set: [two, { +: [two, 1] }]
+                  - set: [one, { +: [one, 1] }]
+            - decl: [total, i32, { "*": [<.size, <.size] }]
+            - decl: [off, i32, { -: [{ "*": [dark, 20] }, { "*": [total, 10] }] }]
+            - if: { condition: { lt: [off, 0] }, then: [{ set: [off, { -: [0, off] }] }] }
+            - set: [out, { +: [out, { "*": [{ /: [off, total] }, 10] }] }]
+            - return: [out]
+
+      # Builds the code for the UTF-8 bytes of `text`; 0 when too long.
+      - def:
+          name: encode_text
+          access: public
+          args: [[text, string]]
+          return: i32
+          body:
+            - decl: [data, list<i32>, []]
+            - decl: [raw, buffer<u8>]
+            - call: [raw.alloc, { +: [text.len, 8] }]
+            - call: [raw.write_string, text]
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, text.len] }
+                body:
+                  - call: [data.push, { cast: [{ at: [raw, num] }, i32] }]
+                  - set: [num, { +: [num, 1] }]
+            - return: [{ call: [<.encode, data] }]
+
+      # Builds the code for the bytes `data`; 0 when it does not fit
+      # version 10.
+      - def:
+          name: encode
+          access: public
+          args: [[data, list<i32>]]
+          return: i32
+          body:
+            - call: [<.field_setup]
+            - set: [<.version, 0]
+            - decl: [ver, i32, 1]
+            - while:
+                condition: { and: [{ eq: [<.version, 0] }, { le: [ver, 10] }] }
+                body:
+                  - decl: [count_bits, i32, 8]
+                  - if: { condition: { ge: [ver, 10] }, then: [{ set: [count_bits, 16] }] }
+                  - if: { condition: { le: [{ +: [4, count_bits, { "*": [data.len, 8] }] }, { "*": [{ call: [<.data_words, ver] }, 8] }] }, then: [{ set: [<.version, ver] }] }
+                  - set: [ver, { +: [ver, 1] }]
+            - if: { condition: { eq: [<.version, 0] }, then: [{ return: [0] }] }
+            # data bits: mode 0100, count, bytes, terminator, padding
+            - call: [<.buf.clear]
+            - call: [<.push_bits, 4, 4]
+            - decl: [count_len, i32, 8]
+            - if: { condition: { ge: [<.version, 10] }, then: [{ set: [count_len, 16] }] }
+            - call: [<.push_bits, data.len, count_len]
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, data.len] }
+                body:
+                  - call: [<.push_bits, { at: [data, num] }, 8]
+                  - set: [num, { +: [num, 1] }]
+            - decl: [room, i32, { "*": [{ call: [<.data_words, <.version] }, 8] }]
+            - decl: [ends, i32, 0]
+            - while:
+                condition: { and: [{ lt: [ends, 4] }, { lt: [<.buf.len, room] }] }
+                body:
+                  - call: [<.buf.push, 0]
+                  - set: [ends, { +: [ends, 1] }]
+            - while:
+                condition: { neq: [{ "%": [<.buf.len, 8] }, 0] }
+                body:
+                  - call: [<.buf.push, 0]
+            - decl: [pad, i32, 236]
+            - while:
+                condition: { lt: [<.buf.len, room] }
+                body:
+                  - call: [<.push_bits, pad, 8]
+                  - if: { condition: { eq: [pad, 236] }, then: [{ set: [pad, 17] }], else: [{ set: [pad, 236] }] }
+            - decl: [words, list<i32>, { call: [<.bytes_of, <.buf] }]
+            - decl: [all, list<i32>, { call: [<.interleave, words] }]
+            - call: [<.buf.clear]
+            - set: [num, 0]
+            - while:
+                condition: { lt: [num, all.len] }
+                body:
+                  - call: [<.push_bits, { at: [all, num] }, 8]
+                  - set: [num, { +: [num, 1] }]
+            # matrix
+            - set: [<.size, { +: [{ "*": [<.version, 4] }, 17] }]
+            - call: [<.mods.clear]
+            - call: [<.func.clear]
+            - set: [num, 0]
+            - while:
+                condition: { lt: [num, { "*": [<.size, <.size] }] }
+                body:
+                  - call: [<.mods.push, 0]
+                  - call: [<.func.push, 0]
+                  - set: [num, { +: [num, 1] }]
+            - call: [<.patterns]
+            - call: [<.place, <.buf]
+            # the mask with the lowest penalty
+            - decl: [best, i32, 0]
+            - decl: [low, i32, 2000000000]
+            - decl: [msk, i32, 0]
+            - while:
+                condition: { lt: [msk, 8] }
+                body:
+                  - call: [<.apply_mask, msk]
+                  - call: [<.format_bits, msk]
+                  - decl: [score, i32, { call: [<.penalty] }]
+                  - if: { condition: { lt: [score, low] }, then: [{ set: [low, score] }, { set: [best, msk] }] }
+                  - call: [<.apply_mask, msk]
+                  - set: [msk, { +: [msk, 1] }]
+            - call: [<.apply_mask, best]
+            - call: [<.format_bits, best]
+            - set: [<.mask, best]
+            - return: [1]
+
+      - def:
+          name: push_bits
+          args: [[val, i32], [count, i32]]
+          body:
+            - decl: [num, i32, { -: [count, 1] }]
+            - while:
+                condition: { ge: [num, 0] }
+                body:
+                  - call: [<.buf.push, { call: [hypno.qr.bit_of, val, num] }]
+                  - set: [num, { -: [num, 1] }]
+
+      - def:
+          name: bytes_of
+          args: [[bits, list<i32>]]
+          return: list<i32>
+          body:
+            - decl: [out, list<i32>, []]
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, bits.len] }
+                body:
+                  - decl: [val, i32, 0]
+                  - decl: [sub, i32, 0]
+                  - while:
+                      condition: { lt: [sub, 8] }
+                      body:
+                        - set: [val, { +: [{ "*": [val, 2] }, { at: [bits, { +: [num, sub] }] }] }]
+                        - set: [sub, { +: [sub, 1] }]
+                  - call: [out.push, val]
+                  - set: [num, { +: [num, 8] }]
+            - return: [out]
+
+      # splits the data words into blocks, adds the check words, interleaves
+      - def:
+          name: interleave
+          args: [[words, list<i32>]]
+          return: list<i32>
+          body:
+            - decl: [blocks, i32, { call: [<.block_count, <.version] }]
+            - decl: [degree, i32, { call: [<.check_len, <.version] }]
+            - decl: [total, i32, { call: [<.total_words, <.version] }]
+            - decl: [shorts, i32, { -: [blocks, { "%": [total, blocks] }] }]
+            - decl: [short_len, i32, { -: [{ /: [total, blocks] }, degree] }]
+            - decl: [parts, list<i32>, []]
+            - decl: [checks, list<i32>, []]
+            - decl: [lens, list<i32>, []]
+            - decl: [from, i32, 0]
+            - decl: [blk, i32, 0]
+            - while:
+                condition: { lt: [blk, blocks] }
+                body:
+                  - decl: [len, i32, short_len]
+                  - if: { condition: { ge: [blk, shorts] }, then: [{ set: [len, { +: [len, 1] }] }] }
+                  - decl: [part, list<i32>, []]
+                  - decl: [num, i32, 0]
+                  - while:
+                      condition: { lt: [num, len] }
+                      body:
+                        - call: [part.push, { at: [words, { +: [from, num] }] }]
+                        - call: [parts.push, { at: [words, { +: [from, num] }] }]
+                        - set: [num, { +: [num, 1] }]
+                  - decl: [made, list<i32>, { call: [<.check_words, part, degree] }]
+                  - set: [num, 0]
+                  - while:
+                      condition: { lt: [num, degree] }
+                      body:
+                        - call: [checks.push, { at: [made, num] }]
+                        - set: [num, { +: [num, 1] }]
+                  - call: [lens.push, len]
+                  - set: [from, { +: [from, len] }]
+                  - set: [blk, { +: [blk, 1] }]
+            - decl: [out, list<i32>, []]
+            - decl: [col, i32, 0]
+            - while:
+                condition: { le: [col, short_len] }
+                body:
+                  - decl: [start, i32, 0]
+                  - set: [blk, 0]
+                  - while:
+                      condition: { lt: [blk, blocks] }
+                      body:
+                        - if: { condition: { lt: [col, { at: [lens, blk] }] }, then: [{ call: [out.push, { at: [parts, { +: [start, col] }] }] }] }
+                        - set: [start, { +: [start, { at: [lens, blk] }] }]
+                        - set: [blk, { +: [blk, 1] }]
+                  - set: [col, { +: [col, 1] }]
+            - set: [col, 0]
+            - while:
+                condition: { lt: [col, degree] }
+                body:
+                  - set: [blk, 0]
+                  - while:
+                      condition: { lt: [blk, blocks] }
+                      body:
+                        - call: [out.push, { at: [checks, { +: [{ "*": [blk, degree] }, col] }] }]
+                        - set: [blk, { +: [blk, 1] }]
+                  - set: [col, { +: [col, 1] }]
+            - return: [out]
+
+      # The code as terminal lines: two modules per character row, dark on
+      # a white background, with a quiet zone of `quiet` modules.
+      - def:
+          name: terminal
+          access: public
+          args: [[quiet, i32]]
+          return: list<string>
+          body:
+            - decl: [out, list<string>, []]
+            - decl: [row, i32, { -: [0, quiet] }]
+            - while:
+                condition: { lt: [row, { +: [<.size, quiet] }] }
+                body:
+                  - decl: [line, string, "\x1b[30;107m"]
+                  - decl: [col, i32, { -: [0, quiet] }]
+                  - while:
+                      condition: { lt: [col, { +: [<.size, quiet] }] }
+                      body:
+                        - decl: [top, i32, { call: [<.dark_at, col, row] }]
+                        - decl: [low, i32, { call: [<.dark_at, col, { +: [row, 1] }] }]
+                        - decl: [sign, string, " "]
+                        - if: { condition: { and: [{ eq: [top, 1] }, { eq: [low, 1] }] }, then: [{ set: [sign, "█"] }] }
+                        - if: { condition: { and: [{ eq: [top, 1] }, { eq: [low, 0] }] }, then: [{ set: [sign, "▀"] }] }
+                        - if: { condition: { and: [{ eq: [top, 0] }, { eq: [low, 1] }] }, then: [{ set: [sign, "▄"] }] }
+                        - set: [line, "${line}${sign}"]
+                        - set: [col, { +: [col, 1] }]
+                  - call: [out.push, "${line}\x1b[0m"]
+                  - set: [row, { +: [row, 2] }]
+            - return: [out]
+
+      # The code as an SVG picture, `cell` pixels per module, quiet zone 4.
+      - def:
+          name: svg
+          access: public
+          args: [[cell, i32]]
+          return: string
+          body:
+            - decl: [side, i32, { "*": [{ +: [<.size, 8] }, cell] }]
+            - decl: [out, string, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${side}\" height=\"${side}\" shape-rendering=\"crispEdges\"><rect width=\"100%\" height=\"100%\" fill=\"#fff\"/><path fill=\"#000\" d=\""]
+            - decl: [row, i32, 0]
+            - while:
+                condition: { lt: [row, <.size] }
+                body:
+                  - decl: [col, i32, 0]
+                  - while:
+                      condition: { lt: [col, <.size] }
+                      body:
+                        - if:
+                            condition: { eq: [{ call: [<.dark_at, col, row] }, 1] }
+                            then:
+                              - decl: [pos_x, i32, { "*": [{ +: [col, 4] }, cell] }]
+                              - decl: [pos_y, i32, { "*": [{ +: [row, 4] }, cell] }]
+                              - set: [out, "${out}M${pos_x} ${pos_y}h${cell}v${cell}h-${cell}z"]
+                        - set: [col, { +: [col, 1] }]
+                  - set: [row, { +: [row, 1] }]
+            - return: ["${out}\"/></svg>\n"]

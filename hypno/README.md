@@ -9,6 +9,7 @@ pseudo-terminal comes from the C library through aiml's C interface.
 aiml build                                   # in this folder: ./hypnod
 hypnod enroll <state-dir> wss://kontor.example:8443 <code> [--name <n>] [--ca <file>] [--allow-terminal]
 hypnod run <state-dir>
+hypnod qr <host:port> <token-file> [--svg <file>]   # login QR code for the phone app
 ```
 
 `<state-dir>/machine.json` holds the machine id and secret (mode 0600),

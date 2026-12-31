@@ -13,6 +13,29 @@
 <body>
   <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
   <script>
+    // Login link from the QR code (doc/spec/hypno.md HA-09):
+    // hypno://login?server=<host:port>&token=<token>.  The Android app hands
+    // it over (AndroidKeyboard.link()); this page stores server and token
+    // where the app reads them at start and asks it to connect once.
+    (function () {
+      var app = window.AndroidKeyboard || null;
+      var link = '';
+      try { if (app && app.link) link = app.link() || ''; } catch (e) {}
+      var at = link.indexOf('hypno://login?');
+      if (at !== 0) return;
+      var got = {};
+      link.substring(14).split('&').forEach(function (pair) {
+        var cut = pair.indexOf('=');
+        if (cut > 0) { try { got[pair.substring(0, cut)] = decodeURIComponent(pair.substring(cut + 1)); } catch (e) {} }
+      });
+      if (!got.server || !got.token) return;
+      try {
+        localStorage.setItem('hypno.server', got.server);
+        localStorage.setItem('hypno.token', got.token);
+        localStorage.setItem('hypno.keep', '1');
+        localStorage.setItem('hypno.go', '1');
+      } catch (e) {}
+    })();
     // The canvas covers exactly what is visible (the runtime sizes its
     // pixels as CSS size times devicePixelRatio): the visual viewport
     // shrinks with the phone keyboard.  Focusing the hidden input below can

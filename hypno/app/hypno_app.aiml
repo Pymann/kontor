@@ -28,6 +28,8 @@
       - [font_size, f32, 16.0]
       # logical to physical pixels (devicePixelRatio, larger on a phone)
       - [zoom, f32, 1.0]
+      # 1: connect once after start (login link from the QR code)
+      - [auto, i32, 0]
       - [cell_w, f32, 8.0]
       - [cell_h, f32, 16.0]
       - [wide, f32, 0.0]
@@ -71,9 +73,15 @@
             - if: { condition: { or: [{ lt: [<.font_size, 9.0] }, { gt: [<.font_size, 32.0] }] }, then: [{ set: [<.font_size, 16.0] }] }
             - call: [<.use_font, <.font_size]
             - decl: [envm, map<string:string>, sys.env]
-            - set: [<.server, { call: [storage.get, "hypno.server", ""] }]
-            - set: [<.token, { call: [storage.get, "hypno.token", ""] }]
+            # copied: on the web the string storage.get returns does not stay
+            # valid, and connect wrote garbage back (seen with the QR login)
+            - decl: [kept_server, string, { call: [storage.get, "hypno.server", ""] }]
+            - decl: [kept_token, string, { call: [storage.get, "hypno.token", ""] }]
+            - set: [<.server, "${kept_server}"]
+            - set: [<.token, "${kept_token}"]
             - if: { condition: { eq: [{ call: [storage.get, "hypno.keep", "1"] }, "0"] }, then: [{ set: [<.keep, 0] }] }
+            # set by web/shell.html for a login link from the QR code (HA-09)
+            - if: { condition: { eq: [{ call: [storage.delete, "hypno.go"] }, 1] }, then: [{ set: [<.auto, 1] }] }
             - if: { condition: { call: [envm.has, "HYPNO_SERVER"] }, then: [{ set: [<.server, { call: [envm.get, "HYPNO_SERVER"] }] }] }
             - if: { condition: { call: [envm.has, "HYPNO_TOKEN"] }, then: [{ set: [<.token, { call: [envm.get, "HYPNO_TOKEN"] }] }] }
             - if:
@@ -659,6 +667,11 @@
             - set: [<.wide, { cast: [size.x, f32] }]
             - set: [<.high, { cast: [size.y, f32] }]
             - call: [<.follow_zoom]
+            - if:
+                condition: { and: [{ eq: [<.auto, 1] }, { gt: [<.frames, 2] }] }
+                then:
+                  - set: [<.auto, 0]
+                  - if: { condition: { and: [{ gt: [<.server.len, 0] }, { gt: [<.token.len, 0] }] }, then: [{ call: [<.connect] }] }
             - call: [gl.viewport, 0, 0, size.x, size.y]
             - call: [gl.clear_all, 0.055, 0.063, 0.078, 1.0]
             - call: [<.link.pump, <.scr, 200]

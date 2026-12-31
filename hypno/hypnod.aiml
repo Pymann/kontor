@@ -2,12 +2,14 @@
 #
 #   hypnod enroll <state-dir> <kontor-url> <code> [--name <n>] [--ca <file>] [--allow-terminal]
 #   hypnod run <state-dir>
+#   hypnod qr <host:port> <token-file> [--svg <file>]
 #   hypnod version
 #
 # Exit codes: 0 done, 1 usage or local error, 2 enrollment refused,
 # 3 revoked or unknown machine (HY-04, HY-11).
 
 - import: "lib/agent.aiml"
+- import: "lib/qr.aiml"
 
 - def:
     name: usage
@@ -15,6 +17,7 @@
     body:
       - print: ["usage: hypnod enroll <state-dir> <kontor-url> <code> [--name <n>] [--ca <file>] [--allow-terminal]"]
       - print: ["       hypnod run <state-dir>"]
+      - print: ["       hypnod qr <host:port> <token-file> [--svg <file>]"]
       - print: ["       hypnod version"]
       - return: [1]
 
@@ -130,6 +133,39 @@
             - if: { condition: { gt: [delay, 60] }, then: [{ set: [delay, 60] }] }
       - return: [0]
 
+# HA-09: the login link for the operator app as a QR code in the terminal
+# (and as SVG with --svg).  The phone camera opens the app with it, which
+# takes server and token and connects.  The code is the token: whoever
+# photographs it can use the shell.
+- def:
+    name: show_qr
+    static_off: ["str_cmp"]
+    return: i32
+    body:
+      - if: { condition: { lt: [{ call: [sys.arg_count] }, 4] }, then: [{ return: [{ call: [usage] }] }] }
+      - decl: [server, string, { call: [sys.get_arg, 2] }]
+      - decl: [file, string, { call: [sys.get_arg, 3] }]
+      - if: { condition: { eq: [{ call: [io.exists, file] }, false] }, then: [{ print: ["hypnod: ${file} not found"] }, { return: [1] }] }
+      - decl: [said, string, { call: [io.read_file, file] }]
+      - decl: [token, string, { call: [said.trim] }]
+      - if: { condition: { eq: [token.len, 0] }, then: [{ print: ["hypnod: ${file} is empty"] }, { return: [1] }] }
+      - decl: [code, ptr<hypno.qr.Code>, { new: hypno.qr.Code }]
+      - if: { condition: { eq: [{ call: [code.encode_text, "hypno://login?server=${server}&token=${token}"] }, 0] }, then: [{ print: ["hypnod: token too long for a QR code"] }, { return: [1] }] }
+      - if:
+          condition: { and: [{ ge: [{ call: [sys.arg_count] }, 6] }, { eq: [{ call: [sys.get_arg, 4] }, "--svg"] }] }
+          then:
+            - call: [io.write_file, { call: [sys.get_arg, 5] }, { call: [code.svg, 8] }]
+      - decl: [lines, list<string>, { call: [code.terminal, 2] }]
+      - decl: [num, i32, 0]
+      - while:
+          condition: { lt: [num, lines.len] }
+          body:
+            - print: [{ at: [lines, num] }]
+            - set: [num, { +: [num, 1] }]
+      - print: ["Mit der Handy-Kamera scannen: die Hypno-App meldet sich bei ${server} an."]
+      - print: ["Der Code ist der Zugang zur Shell: nicht abfotografieren lassen, Fenster danach schliessen."]
+      - return: [0]
+
 - def:
     name: main
     static_off: ["str_cmp"]
@@ -140,6 +176,7 @@
       - decl: [verb, string, { call: [sys.get_arg, 1] }]
       - if: { condition: { eq: [verb, "enroll"] }, then: [{ return: [{ call: [enroll] }] }] }
       - if: { condition: { eq: [verb, "run"] }, then: [{ return: [{ call: [run] }] }] }
+      - if: { condition: { eq: [verb, "qr"] }, then: [{ return: [{ call: [show_qr] }] }] }
       - if:
           condition: { eq: [verb, "version"] }
           then:
