@@ -17,6 +17,7 @@
 - import: "lib/api.aiml"
 - import: "lib/runcert_api.aiml"
 - import: "lib/zip_api.aiml"
+- import: "lib/hypno_api.aiml"
 - import: "lib/license/pymann.aiml"
 
 - decl: [g_api, ptr<kontor.api.RepositoryApi>]
@@ -24,6 +25,8 @@
 # snapshot, files written in several steps) is guarded by one lock, held for
 # the whole handler.  Webhook delivery runs on its own thread outside it.
 - decl: [g_lock, lock]
+# Hypno (doc/spec/hypno.md stage 2); null without a hypno: block.
+- decl: [g_hub, ptr<kontor.hypno.Hub>]
 
 # Route handlers: srv.route needs free functions, so each one wraps the
 # request in an Exchange (owned here) and lends it to the RepositoryApi.
@@ -106,6 +109,55 @@
       - decl: [xch, ptr<kontor.http.Exchange>, { call: [wrap, req, resp] }]
       - call: [g_api.transfers_view, xch]
       - call: [g_lock.release]
+
+- def:
+    name: on_hypno_enroll
+    args: [[req, http_request_handle], [resp, http_response_handle]]
+    body:
+      - call: [g_lock.acquire]
+      - decl: [xch, ptr<kontor.http.Exchange>, { call: [wrap, req, resp] }]
+      - if:
+          condition: { eq: [g_hub, null] }
+          then: [{ call: [kontor.hypnoapi.off, xch] }]
+          else: [{ call: [kontor.hypnoapi.enrollment, g_api, g_hub, xch] }]
+      - call: [g_lock.release]
+
+- def:
+    name: on_hypno_machines
+    args: [[req, http_request_handle], [resp, http_response_handle]]
+    body:
+      - call: [g_lock.acquire]
+      - decl: [xch, ptr<kontor.http.Exchange>, { call: [wrap, req, resp] }]
+      - if:
+          condition: { eq: [g_hub, null] }
+          then: [{ call: [kontor.hypnoapi.off, xch] }]
+          else: [{ call: [kontor.hypnoapi.machines, g_api, g_hub, xch] }]
+      - call: [g_lock.release]
+
+- def:
+    name: on_hypno_revoke
+    args: [[req, http_request_handle], [resp, http_response_handle]]
+    body:
+      - call: [g_lock.acquire]
+      - decl: [xch, ptr<kontor.http.Exchange>, { call: [wrap, req, resp] }]
+      - if:
+          condition: { eq: [g_hub, null] }
+          then: [{ call: [kontor.hypnoapi.off, xch] }]
+          else: [{ call: [kontor.hypnoapi.revoke, g_api, g_hub, xch] }]
+      - call: [g_lock.release]
+
+# The Hypno listener: every round under the lock, never blocking in it.
+- def:
+    name: hypno_loop
+    body:
+      - decl: [running, i32, 1]
+      - while:
+          condition: { eq: [running, 1] }
+          body:
+            - call: [g_lock.acquire]
+            - decl: [busy, i32, { call: [g_hub.step, g_api.acl] }]
+            - call: [g_lock.release]
+            - if: { condition: { eq: [busy, 0] }, then: [{ call: [time.sleep_ms, 10] }] }
 
 - def:
     name: on_health
@@ -863,6 +915,8 @@
       # run_certs: (doc/spec/run_certs.md) — on whenever TLS is on.
       - decl: [rc_enabled, i32, 1]
       - decl: [rc_max_ttl, i32, 3600]
+      # hypno: { port: <n> } (doc/spec/hypno.md HK-10) — off without it.
+      - decl: [hypno_port, i32, 0]
       - if:
           condition: { call: [io.exists, "${data_dir}/kontor.yaml"] }
           then:
@@ -890,6 +944,8 @@
             - if: { condition: { eq: [rc_on_txt, "false"] }, then: [{ set: [rc_enabled, 0] }] }
             - decl: [rc_ttl_txt, string, { call: [yaml.scalar, { call: [yaml.get, rc_node, "max_ttl_s"] }] }]
             - if: { condition: { gt: [rc_ttl_txt.len, 0] }, then: [{ set: [rc_max_ttl, { call: [rc_ttl_txt.to_int] }] }] }
+            - decl: [hy_port_txt, string, { call: [yaml.scalar, { call: [yaml.get, { call: [yaml.get, root, "hypno"] }, "port"] }] }]
+            - if: { condition: { gt: [hy_port_txt.len, 0] }, then: [{ set: [hypno_port, { call: [hy_port_txt.to_int] }] }] }
             - call: [yaml.free, cfg]
 
       # Relative cert paths belong to the data dir — that is where they are deployed.
@@ -987,6 +1043,24 @@
             - call: [g_api.acl.ensure_admin_token, secret]
             - call: [log.info, "admin bootstrap token installed (id bootstrap)"]
 
+      - if:
+          condition: { gt: [hypno_port, 0] }
+          then:
+            - set: [g_hub, { new: kontor.hypno.Hub }]
+            - set: [g_hub.data_dir, data_dir]
+            - decl: [hy_cert, string, ""]
+            - decl: [hy_key, string, ""]
+            - if: { condition: { eq: [use_tls, 1] }, then: [{ set: [hy_cert, tls_cert] }, { set: [hy_key, tls_key] }] }
+            - decl: [hy_problem, string, { call: [g_hub.listen, hypno_port, hy_cert, hy_key] }]
+            - if:
+                condition: { gt: [hy_problem.len, 0] }
+                then:
+                  - call: [log.error, hy_problem]
+                  - return: [2]
+            - decl: [hypno_thread, thread_handle]
+            - set: [hypno_thread, { spawn: [hypno_loop] }]
+            - call: [hypno_thread.detach]
+            - call: [log.info, "hypno: agents and operators on :${hypno_port}"]
       - decl: [worker, thread_handle]
       - set: [worker, { spawn: [kontor.hooks.worker_loop, data_dir, public_url] }]
       - call: [worker.detach]
@@ -1076,6 +1150,9 @@
       - call: [srv.route, "POST", "/api/v1/run-certs", on_run_cert_create]
       - call: [srv.route, "GET", "/api/v1/run-certs/ca", on_run_cert_ca]
       - call: [srv.route, "DELETE", "/api/v1/run-certs/:serial", on_run_cert_revoke]
+      - call: [srv.route, "POST", "/api/v1/hypno/enrollments", on_hypno_enroll]
+      - call: [srv.route, "GET", "/api/v1/hypno/machines", on_hypno_machines]
+      - call: [srv.route, "POST", "/api/v1/hypno/machines/:id/revoke", on_hypno_revoke]
       - call: [srv.route, "GET", "/api/transfers", on_transfers]
       - call: [srv.route, "GET", "/api/v1/transfers", on_transfers]
       - call: [srv.route, "GET", "/api/v1/sso/saml/login", on_sso_login]

@@ -1,0 +1,661 @@
+# kontor.hypno — Kontor's side of Hypno (doc/spec/hypno.md stage 2): the
+# listener for machine agents (hypnod) and operator apps, the machine
+# registry, presence, and the relay of status requests and terminal
+# sessions between an operator and an agent.
+#
+# One thread (kontor.aiml hypno_loop) calls Hub.step under kontor's lock;
+# step never blocks: the listener and every connection are polled with 0 ms.
+# Registry: <data>/hypno/machines/<id>.json, one-time codes under
+# <data>/hypno/codes/<sha256 of the code>.json, audit lines in
+# <data>/hypno/audit.log (HK-11: events, never terminal content).
+
+- namespace: kontor.hypno
+
+- import: "auth.aiml"
+- import: "text.aiml"
+- import: "hypno_types.aiml"
+
+- class:
+    name: Hub
+    members:
+      - [data_dir, string, "", { access: public }]
+      - [listener, ws_handle]
+      - [links, list<kontor.hypno.Link>, []]
+      - [sessions, list<kontor.hypno.Sess>, []]
+      - [asks, list<kontor.hypno.Ask>, []]
+      - [next_lid, i64, 1]
+      - [next_rq, i64, 1]
+      # presence (HK-04): an agent silent this long is dropped
+      - [silence_ms, i64, 60000, { access: public }]
+      - [max_ttl_s, i64, 28800, { access: public }]
+    methods:
+      - def:
+          name: dir
+          access: public
+          return: string
+          body:
+            - return: ["${<.data_dir}/hypno"]
+
+      # Listens on `port`, with TLS when cert and key are given.  "" or
+      # what went wrong.
+      - def:
+          name: listen
+          access: public
+          args: [[port, i32], [cert, string], [key, string]]
+          return: string
+          body:
+            - call: [io.mkdir_all, "${{ call: [<.dir] }}/machines"]
+            - call: [io.mkdir_all, "${{ call: [<.dir] }}/codes"]
+            - call: [fsmeta.chmod, { call: [<.dir] }, 448]
+            - if:
+                condition: { gt: [cert.len, 0] }
+                then:
+                  - set: [<.listener, { call: [wss.server, "0.0.0.0", port, cert, key] }]
+                else:
+                  - set: [<.listener, { call: [ws.server, "0.0.0.0", port] }]
+            - if: { condition: { eq: [<.listener, null] }, then: [{ return: ["hypno: cannot listen on :${port}"] }] }
+            - call: [ws.set_timeout, <.listener, 5000]
+            - return: [""]
+
+      - def:
+          name: audit
+          access: public
+          args: [[event, string], [fields, string]]
+          body:
+            - decl: [line, string, "{\"ms\":${{ call: [time.now] }},\"event\":\"${event}\"${fields}}\n"]
+            - decl: [file, string, "${{ call: [<.dir] }}/audit.log"]
+            - decl: [out, file_handle, { call: [io.open, file, "a"] }]
+            - if:
+                condition: { neq: [out, null] }
+                then:
+                  - call: [io.write, out, line]
+                  - call: [io.close, out]
+            - call: [log.info, "hypno ${event}${fields}"]
+
+      - def:
+          name: machine_file
+          access: public
+          args: [[machine, string]]
+          return: string
+          body:
+            - return: ["${{ call: [<.dir] }}/machines/${machine}.json"]
+
+      # Writes a registry entry through a temp file.
+      - def:
+          name: save_machine
+          access: public
+          args: [[machine, string], [body, string]]
+          body:
+            - decl: [file, string, { call: [<.machine_file, machine] }]
+            - call: [io.write_file, "${file}.tmp", body]
+            - call: [fsmeta.chmod, "${file}.tmp", 384]
+            - call: [io.rename, "${file}.tmp", file]
+
+      # A one-time enrollment code (HK-01), valid `ttl_s`; the JSON answer.
+      - def:
+          name: new_code
+          access: public
+          args: [[name, string], [ttl_s, i64], [who, string]]
+          return: string
+          body:
+            - decl: [code, string, { call: [math.random_hex, 16] }]
+            - decl: [until, i64, { +: [{ call: [time.now] }, { "*": [ttl_s, 1000] }] }]
+            - decl: [nmq, string, { call: [kontor.text.json_str, name] }]
+            - decl: [file, string, "${{ call: [<.dir] }}/codes/${{ call: [hash.sha256, code] }}.json"]
+            - call: [io.write_file, file, "{\"expires_ms\":${until},\"name\":${nmq},\"by\":${{ call: [kontor.text.json_str, who] }}}\n"]
+            - call: [fsmeta.chmod, file, 384]
+            - call: [<.audit, "code", ",\"by\":${{ call: [kontor.text.json_str, who] }},\"name\":${nmq}"]
+            - return: ["{\"code\":\"${code}\",\"expires_ms\":${until}}"]
+
+      # Index of the link `lid`, -1 if gone.
+      - def:
+          name: link_at
+          access: public
+          args: [[lid, i64]]
+          return: i32
+          body:
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, <.links.len] }
+                body:
+                  - decl: [one, kontor.hypno.Link, { at: [<.links, idx] }]
+                  - if: { condition: { eq: [one.lid, lid] }, then: [{ return: [idx] }] }
+                  - set: [idx, { +: [idx, 1] }]
+            - return: [-1]
+
+      # Index of the online agent of `machine`, -1 if offline.
+      - def:
+          name: agent_at
+          access: public
+          static_off: ["str_cmp"]
+          args: [[machine, string]]
+          return: i32
+          body:
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, <.links.len] }
+                body:
+                  - decl: [one, kontor.hypno.Link, { at: [<.links, idx] }]
+                  - if: { condition: { and: [{ eq: [one.kind, "agent"] }, { eq: [one.machine, machine] }] }, then: [{ return: [idx] }] }
+                  - set: [idx, { +: [idx, 1] }]
+            - return: [-1]
+
+      - def:
+          name: send_to
+          access: public
+          args: [[lid, i64], [frame, string]]
+          body:
+            - decl: [idx, i32, { call: [<.link_at, lid] }]
+            - if: { condition: { lt: [idx, 0] }, then: [{ return: [] }] }
+            - decl: [one, kontor.hypno.Link, { at: [<.links, idx] }]
+            - call: [ws.send, one.conn, frame]
+
+      - def:
+          name: send_at
+          access: public
+          args: [[idx, i32], [frame, string]]
+          body:
+            - decl: [one, kontor.hypno.Link, { at: [<.links, idx] }]
+            - call: [ws.send, one.conn, frame]
+
+      # Index of session `sid` of `machine` ("" any machine), -1 if none.
+      - def:
+          name: sess_at
+          access: public
+          static_off: ["str_cmp"]
+          args: [[sid, string], [machine, string]]
+          return: i32
+          body:
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, <.sessions.len] }
+                body:
+                  - decl: [one, kontor.hypno.Sess, { at: [<.sessions, idx] }]
+                  - if: { condition: { and: [{ eq: [one.sid, sid] }, { or: [{ eq: [machine, ""] }, { eq: [one.machine, machine] }] }] }, then: [{ return: [idx] }] }
+                  - set: [idx, { +: [idx, 1] }]
+            - return: [-1]
+
+      # Ends every session matching `machine` ("" all) or owner `owner`
+      # (0 all): the operator hears term.exit with `why` unless it is the
+      # owner that left, the agent hears term.close unless it is gone.
+      - def:
+          name: end_sessions
+          access: public
+          static_off: ["str_cmp"]
+          args: [[machine, string], [owner, i64], [why, string], [agent_gone, i32]]
+          body:
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, <.sessions.len] }
+                body:
+                  - decl: [one, kontor.hypno.Sess, { at: [<.sessions, idx] }]
+                  - decl: [hit, i32, 0]
+                  - if: { condition: { and: [{ gt: [machine.len, 0] }, { eq: [one.machine, machine] }] }, then: [{ set: [hit, 1] }] }
+                  - if: { condition: { and: [{ gt: [owner, 0] }, { eq: [one.owner, owner] }] }, then: [{ set: [hit, 1] }] }
+                  - if:
+                      condition: { eq: [hit, 1] }
+                      then:
+                        - decl: [sidq, string, { call: [kontor.text.json_str, one.sid] }]
+                        - if:
+                            condition: { eq: [agent_gone, 0] }
+                            then:
+                              - decl: [aidx, i32, { call: [<.agent_at, one.machine] }]
+                              - if: { condition: { ge: [aidx, 0] }, then: [{ call: [<.send_at, aidx, "{\"t\":\"term.close\",\"sid\":${sidq}}"] }] }
+                        - if: { condition: { neq: [one.owner, owner] }, then: [{ call: [<.send_to, one.owner, "{\"t\":\"term.exit\",\"sid\":${sidq},\"machine\":\"${one.machine}\",\"code\":-1,\"reason\":\"${why}\"}"] }] }
+                        - call: [<.audit, "term.end", ",\"sid\":${sidq},\"machine\":\"${one.machine}\",\"who\":${{ call: [kontor.text.json_str, one.who] }},\"reason\":\"${why}\""]
+                        - call: [<.sessions.remove, idx]
+                      else:
+                        - set: [idx, { +: [idx, 1] }]
+
+      # Closes link `idx` and what hangs on it.
+      - def:
+          name: drop
+          access: public
+          static_off: ["str_cmp"]
+          args: [[idx, i32], [why, string]]
+          body:
+            - decl: [one, kontor.hypno.Link, { at: [<.links, idx] }]
+            - call: [<.links.remove, idx]
+            - call: [ws.close, one.conn]
+            - if:
+                condition: { eq: [one.kind, "agent"] }
+                then:
+                  - call: [<.end_sessions, one.machine, 0, "lost", 1]
+                  - call: [<.audit, "disconnect", ",\"machine\":\"${one.machine}\",\"reason\":\"${why}\""]
+            - if:
+                condition: { eq: [one.kind, "operator"] }
+                then:
+                  - call: [<.end_sessions, "", one.lid, "closed", 0]
+
+      # HK-02: an agent's enroll frame with a one-time code.
+      - def:
+          name: on_enroll
+          access: public
+          args: [[idx, i32], [root, ref<json_node>]]
+          body:
+            - decl: [code, string, { call: [kontor.hypno.jtext, root, "code"] }]
+            - decl: [cfile, string, "${{ call: [<.dir] }}/codes/${{ call: [hash.sha256, code] }}.json"]
+            - decl: [fresh, i32, 0]
+            - if:
+                condition: { and: [{ gt: [code.len, 0] }, { call: [io.exists, cfile] }] }
+                then:
+                  - decl: [cdoc, ptr<json_doc>, { call: [json.parse_file, cfile] }]
+                  - decl: [croot, ref<json_node>, { call: [json.root, cdoc] }]
+                  - if: { condition: { gt: [{ call: [kontor.hypno.jnum, croot, "expires_ms"] }, { call: [time.now] }] }, then: [{ set: [fresh, 1] }] }
+                  # One use only, fresh or not.
+                  - call: [io.remove, cfile]
+            - if:
+                condition: { eq: [fresh, 0] }
+                then:
+                  - call: [<.send_at, idx, "{\"t\":\"reject\",\"reason\":\"code\"}"]
+                  - call: [<.audit, "enroll.refused", ",\"reason\":\"code\""]
+                  - call: [<.drop, idx, "enrolled"]
+                  - return: []
+            - decl: [machine, string, "m-${{ call: [math.random_hex, 8] }}"]
+            - decl: [secret, string, { call: [math.random_hex, 32] }]
+            - decl: [nmq, string, { call: [kontor.text.json_str, { call: [kontor.hypno.jtext, root, "name"] }] }]
+            - decl: [hostq, string, { call: [kontor.text.json_str, { call: [kontor.hypno.jtext, root, "host"] }] }]
+            - call: [<.save_machine, machine, "{\"id\":\"${machine}\",\"name\":${nmq},\"host\":${hostq},\"secret_sha256\":\"${{ call: [hash.sha256, secret] }}\",\"enrolled_ms\":${{ call: [time.now] }},\"revoked\":false}\n"]
+            - call: [<.send_at, idx, "{\"t\":\"enrolled\",\"machine\":\"${machine}\",\"secret\":\"${secret}\"}"]
+            - call: [<.audit, "enroll", ",\"machine\":\"${machine}\",\"name\":${nmq},\"host\":${hostq}"]
+            - call: [<.drop, idx, "enrolled"]
+
+      # HK-03: an agent's hello.
+      - def:
+          name: on_hello
+          access: public
+          static_off: ["str_cmp"]
+          args: [[idx, i32], [root, ref<json_node>]]
+          body:
+            - decl: [machine, string, { call: [kontor.hypno.jtext, root, "machine"] }]
+            - decl: [why, string, ""]
+            - decl: [mfile, string, { call: [<.machine_file, machine] }]
+            - if: { condition: { or: [{ eq: [{ call: [kontor.hypno.good_id, machine] }, 0] }, { not: [{ call: [io.exists, mfile] }] }] }, then: [{ set: [why, "unknown"] }] }
+            - decl: [entry, string, ""]
+            - if:
+                condition: { eq: [why, ""] }
+                then:
+                  - set: [entry, { call: [io.read_file, mfile] }]
+                  - decl: [mdoc, ptr<json_doc>, { call: [json.parse, entry] }]
+                  - decl: [mroot, ref<json_node>, { call: [json.root, mdoc] }]
+                  - if: { condition: { eq: [{ call: [kontor.hypno.jtext, mroot, "revoked"] }, "true"] }, then: [{ set: [why, "revoked"] }] }
+                  - decl: [want, string, { call: [kontor.hypno.jtext, mroot, "secret_sha256"] }]
+                  - decl: [have, string, { call: [hash.sha256, { call: [kontor.hypno.jtext, root, "secret"] }] }]
+                  - if: { condition: { and: [{ eq: [why, ""] }, { eq: [{ call: [hash.const_time_eq, want, have] }, 0] }] }, then: [{ set: [why, "secret"] }] }
+            - if:
+                condition: { neq: [why, ""] }
+                then:
+                  - call: [<.send_at, idx, "{\"t\":\"reject\",\"reason\":\"${why}\"}"]
+                  - call: [<.audit, "hello.refused", ",\"machine\":${{ call: [kontor.text.json_str, machine] }},\"reason\":\"${why}\""]
+                  - call: [<.drop, idx, "refused"]
+                  - return: []
+            # A second connection of the same machine replaces the first.
+            - decl: [old, i32, { call: [<.agent_at, machine] }]
+            - if:
+                condition: { ge: [old, 0] }
+                then:
+                  - if: { condition: { lt: [old, idx] }, then: [{ set: [idx, { -: [idx, 1] }] }] }
+                  - call: [<.drop, old, "replaced"]
+            - decl: [one, kontor.hypno.Link, { at: [<.links, idx] }]
+            - set: [one.kind, "agent"]
+            - set: [one.machine, machine]
+            - decl: [caps, string, { call: [json.dump, { call: [json.get, root, "caps"] }] }]
+            - if: { condition: { eq: [caps.len, 0] }, then: [{ set: [caps, "[]"] }] }
+            - set: [one.caps, caps]
+            - decl: [info, string, ""]
+            - decl: [keys, list<string>, ["name", "host", "os", "arch", "agent"]]
+            - decl: [kidx, i32, 0]
+            - while:
+                condition: { lt: [kidx, keys.len] }
+                body:
+                  - decl: [key, string, { at: [keys, kidx] }]
+                  - set: [info, "${info},\"${key}\":${{ call: [kontor.text.json_str, { call: [kontor.hypno.jtext, root, key] }] }}"]
+                  - set: [kidx, { +: [kidx, 1] }]
+            - set: [one.info, info]
+            - idx: [<.links, idx, one]
+            - call: [<.send_at, idx, "{\"t\":\"welcome\"}"]
+            - call: [<.audit, "connect", ",\"machine\":\"${machine}\",\"caps\":${caps}"]
+
+      # HK-06: an operator's first frame with a Kontor token; let in when the
+      # token is valid and has the hypno right.
+      - def:
+          name: on_operator
+          access: public
+          args: [[idx, i32], [root, ref<json_node>], [acl, ref<kontor.auth.AccessControl>]]
+          body:
+            - decl: [token, string, { call: [kontor.hypno.jtext, root, "token"] }]
+            - decl: [who, kontor.auth.Principal, { call: [acl.authenticate, "Bearer ${token}"] }]
+            - decl: [allowed, i32, 0]
+            - if:
+                condition: { and: [{ eq: [who.valid, 1] }, { gt: [who.name.len, 0] }] }
+                then:
+                  - set: [allowed, { call: [acl.allows, who.roles, "hypno"] }]
+            - if:
+                condition: { eq: [allowed, 0] }
+                then:
+                  - call: [<.send_at, idx, "{\"t\":\"reject\",\"reason\":\"denied\"}"]
+                  - call: [<.audit, "operator.refused", ",\"who\":${{ call: [kontor.text.json_str, who.name] }}"]
+                  - call: [<.drop, idx, "refused"]
+                  - return: []
+            - decl: [one, kontor.hypno.Link, { at: [<.links, idx] }]
+            - set: [one.kind, "operator"]
+            - set: [one.who, who.name]
+            - idx: [<.links, idx, one]
+            - call: [<.send_at, idx, "{\"t\":\"welcome\",\"user\":${{ call: [kontor.text.json_str, who.name] }}}"]
+            - call: [<.audit, "operator", ",\"who\":${{ call: [kontor.text.json_str, who.name] }}"]
+
+      # The machine list (HK-05): registry entries with presence.
+      - def:
+          name: machines_json
+          access: public
+          static_off: ["str_cmp"]
+          return: string
+          body:
+            - decl: [files, list<string>, { call: [io.glob, "${{ call: [<.dir] }}/machines/*.json"] }]
+            - call: [files.sort]
+            - decl: [out, string, "["]
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, files.len] }
+                body:
+                  - decl: [mdoc, ptr<json_doc>, { call: [json.parse_file, { at: [files, idx] }] }]
+                  - decl: [mroot, ref<json_node>, { call: [json.root, mdoc] }]
+                  - decl: [machine, string, { call: [kontor.hypno.jtext, mroot, "id"] }]
+                  - decl: [online, string, "false"]
+                  - decl: [extra, string, ",\"name\":${{ call: [kontor.text.json_str, { call: [kontor.hypno.jtext, mroot, \"name\"] }] }},\"caps\":[]"]
+                  - decl: [aidx, i32, { call: [<.agent_at, machine] }]
+                  - if:
+                      condition: { ge: [aidx, 0] }
+                      then:
+                        - decl: [one, kontor.hypno.Link, { at: [<.links, aidx] }]
+                        - set: [online, "true"]
+                        - set: [extra, "${one.info},\"caps\":${one.caps},\"since_ms\":${one.since_ms},\"last_seen_ms\":${one.last_ms}"]
+                  - if: { condition: { gt: [idx, 0] }, then: [{ set: [out, "${out},"] }] }
+                  - set: [out, "${out}{\"id\":\"${machine}\",\"online\":${online},\"revoked\":${{ call: [kontor.hypno.jtext, mroot, \"revoked\"] }},\"enrolled_ms\":${{ call: [kontor.hypno.jnum, mroot, \"enrolled_ms\"] }}${extra}}"]
+                  - set: [idx, { +: [idx, 1] }]
+            - return: ["${out}]"]
+
+      # HK-09: revokes `machine`; 0 unknown, 1 done.
+      - def:
+          name: revoke
+          access: public
+          args: [[machine, string], [who, string]]
+          return: i32
+          body:
+            - decl: [mfile, string, { call: [<.machine_file, machine] }]
+            - if: { condition: { or: [{ eq: [{ call: [kontor.hypno.good_id, machine] }, 0] }, { not: [{ call: [io.exists, mfile] }] }] }, then: [{ return: [0] }] }
+            - decl: [body, string, { call: [io.read_file, mfile] }]
+            - call: [<.save_machine, machine, { call: [body.replace, "\"revoked\":false", "\"revoked\":true"] }]
+            - call: [<.end_sessions, machine, 0, "revoked", 1]
+            - decl: [aidx, i32, { call: [<.agent_at, machine] }]
+            - if:
+                condition: { ge: [aidx, 0] }
+                then:
+                  - call: [<.send_at, aidx, "{\"t\":\"revoke\"}"]
+                  - call: [<.drop, aidx, "revoked"]
+            - call: [<.audit, "revoke", ",\"machine\":\"${machine}\",\"by\":${{ call: [kontor.text.json_str, who] }}"]
+            - return: [1]
+
+      # A frame from an agent after its hello (HK-04, HK-07, HK-08).
+      - def:
+          name: from_agent
+          access: public
+          static_off: ["str_cmp"]
+          args: [[idx, i32], [root, ref<json_node>], [msg, string]]
+          body:
+            - decl: [one, kontor.hypno.Link, { at: [<.links, idx] }]
+            - decl: [kind, string, { call: [kontor.hypno.jtext, root, "t"] }]
+            - if:
+                condition: { eq: [kind, "status"] }
+                then:
+                  - decl: [rqn, i64, { call: [kontor.hypno.jnum, root, "rq"] }]
+                  - decl: [aidx, i32, 0]
+                  - while:
+                      condition: { lt: [aidx, <.asks.len] }
+                      body:
+                        - decl: [ask, kontor.hypno.Ask, { at: [<.asks, aidx] }]
+                        - if:
+                            condition: { and: [{ eq: [ask.rqn, rqn] }, { eq: [ask.machine, one.machine] }] }
+                            then:
+                              # The agent's fields, with the operator's rq and the machine.
+                              - decl: [body, string, { call: [msg.substr, 1, { -: [msg.len, 1] }] }]
+                              - call: [<.send_to, ask.owner, "{\"t\":\"status\",\"machine\":\"${one.machine}\",\"rq\":${{ call: [kontor.text.json_str, ask.their] }},\"agent\":{${body}}"]
+                              - call: [<.asks.remove, aidx]
+                              - return: []
+                        - set: [aidx, { +: [aidx, 1] }]
+                  - return: []
+            - if: { condition: { neq: [{ call: [kind.index_of, "term."] }, 0] }, then: [{ return: [] }] }
+            - decl: [sid, string, { call: [kontor.hypno.jtext, root, "sid"] }]
+            - decl: [sidx, i32, { call: [<.sess_at, sid, one.machine] }]
+            - if: { condition: { lt: [sidx, 0] }, then: [{ return: [] }] }
+            - decl: [sess, kontor.hypno.Sess, { at: [<.sessions, sidx] }]
+            - decl: [sidq, string, { call: [kontor.text.json_str, sid] }]
+            - if:
+                condition: { eq: [kind, "term.out"] }
+                then:
+                  - call: [<.send_to, sess.owner, "{\"t\":\"term.out\",\"sid\":${sidq},\"d\":${{ call: [kontor.text.json_str, { call: [kontor.hypno.jtext, root, \"d\"] }] }}}"]
+            - if:
+                condition: { eq: [kind, "term.opened"] }
+                then:
+                  - call: [<.send_to, sess.owner, "{\"t\":\"term.opened\",\"sid\":${sidq},\"machine\":\"${one.machine}\"}"]
+                  - call: [<.audit, "term.open", ",\"sid\":${sidq},\"machine\":\"${one.machine}\",\"who\":${{ call: [kontor.text.json_str, sess.who] }}"]
+            - if:
+                condition: { or: [{ eq: [kind, "term.exit"] }, { eq: [kind, "term.error"] }] }
+                then:
+                  - decl: [reason, string, { call: [kontor.hypno.jtext, root, "reason"] }]
+                  - decl: [code, i64, { call: [kontor.hypno.jnum, root, "code"] }]
+                  - call: [<.send_to, sess.owner, "{\"t\":\"${kind}\",\"sid\":${sidq},\"machine\":\"${one.machine}\",\"code\":${code},\"reason\":${{ call: [kontor.text.json_str, reason] }}}"]
+                  - call: [<.audit, kind, ",\"sid\":${sidq},\"machine\":\"${one.machine}\",\"who\":${{ call: [kontor.text.json_str, sess.who] }},\"reason\":${{ call: [kontor.text.json_str, reason] }}"]
+                  - call: [<.sessions.remove, sidx]
+
+      # term.open from an operator (HK-07): Kontor picks the sid and the end.
+      - def:
+          name: open_for
+          access: public
+          static_off: ["str_cmp"]
+          args: [[idx, i32], [root, ref<json_node>]]
+          body:
+            - decl: [one, kontor.hypno.Link, { at: [<.links, idx] }]
+            - decl: [machine, string, { call: [kontor.hypno.jtext, root, "machine"] }]
+            - decl: [ref, string, { call: [kontor.text.json_str, { call: [kontor.hypno.jtext, root, "ref"] }] }]
+            - decl: [aidx, i32, { call: [<.agent_at, machine] }]
+            - if:
+                condition: { lt: [aidx, 0] }
+                then:
+                  - call: [<.send_at, idx, "{\"t\":\"term.error\",\"ref\":${ref},\"machine\":${{ call: [kontor.text.json_str, machine] }},\"reason\":\"offline\"}"]
+                  - return: []
+            - decl: [agent, kontor.hypno.Link, { at: [<.links, aidx] }]
+            - if:
+                condition: { lt: [{ call: [agent.caps.index_of, "\"terminal\""] }, 0] }
+                then:
+                  - call: [<.send_at, idx, "{\"t\":\"term.error\",\"ref\":${ref},\"machine\":\"${machine}\",\"reason\":\"denied\"}"]
+                  - return: []
+            - decl: [ttl, i64, { call: [kontor.hypno.jnum, root, "ttl_s"] }]
+            - if: { condition: { le: [ttl, 0] }, then: [{ set: [ttl, 3600] }] }
+            - if: { condition: { gt: [ttl, <.max_ttl_s] }, then: [{ set: [ttl, <.max_ttl_s] }] }
+            - decl: [until, i64, { +: [{ "/": [{ call: [time.now] }, 1000] }, ttl] }]
+            - decl: [sid, string, { call: [math.random_hex, 8] }]
+            - decl: [sess, kontor.hypno.Sess]
+            - set: [sess.sid, sid]
+            - set: [sess.machine, machine]
+            - set: [sess.owner, one.lid]
+            - set: [sess.who, one.who]
+            - call: [<.sessions.push, sess]
+            - decl: [cols, i64, { call: [kontor.hypno.jnum, root, "cols"] }]
+            - decl: [rows, i64, { call: [kontor.hypno.jnum, root, "rows"] }]
+            - call: [<.send_at, idx, "{\"t\":\"term.opening\",\"ref\":${ref},\"sid\":\"${sid}\",\"machine\":\"${machine}\",\"until\":${until}}"]
+            - call: [<.send_at, aidx, "{\"t\":\"term.open\",\"sid\":\"${sid}\",\"cols\":${cols},\"rows\":${rows},\"until\":${until},\"who\":${{ call: [kontor.text.json_str, one.who] }}}"]
+
+      # A frame from an operator after its login (HK-05, HK-07, HK-08).
+      - def:
+          name: from_operator
+          access: public
+          static_off: ["str_cmp"]
+          args: [[idx, i32], [root, ref<json_node>]]
+          body:
+            - decl: [one, kontor.hypno.Link, { at: [<.links, idx] }]
+            - decl: [kind, string, { call: [kontor.hypno.jtext, root, "t"] }]
+            - if:
+                condition: { eq: [kind, "machines"] }
+                then:
+                  - call: [<.send_at, idx, "{\"t\":\"machines\",\"list\":${{ call: [<.machines_json] }}}"]
+                  - return: []
+            - if:
+                condition: { eq: [kind, "status"] }
+                then:
+                  - decl: [machine, string, { call: [kontor.hypno.jtext, root, "machine"] }]
+                  - decl: [their, string, { call: [kontor.hypno.jtext, root, "rq"] }]
+                  - decl: [aidx, i32, { call: [<.agent_at, machine] }]
+                  - if:
+                      condition: { lt: [aidx, 0] }
+                      then:
+                        - call: [<.send_at, idx, "{\"t\":\"status\",\"machine\":${{ call: [kontor.text.json_str, machine] }},\"rq\":${{ call: [kontor.text.json_str, their] }},\"error\":\"offline\"}"]
+                        - return: []
+                  - decl: [ask, kontor.hypno.Ask]
+                  - set: [ask.rqn, <.next_rq]
+                  - set: [<.next_rq, { +: [<.next_rq, 1] }]
+                  - set: [ask.owner, one.lid]
+                  - set: [ask.their, their]
+                  - set: [ask.machine, machine]
+                  - call: [<.asks.push, ask]
+                  - call: [<.send_at, aidx, "{\"t\":\"status\",\"rq\":${ask.rqn}}"]
+                  - return: []
+            - if: { condition: { eq: [kind, "term.open"] }, then: [{ call: [<.open_for, idx, root] }, { return: [] }] }
+            - if: { condition: { and: [{ neq: [kind, "term.in"] }, { neq: [kind, "term.resize"] }, { neq: [kind, "term.close"] }] }, then: [{ return: [] }] }
+            # Only the owner reaches its session (HK-08).
+            - decl: [sidx, i32, { call: [<.sess_at, { call: [kontor.hypno.jtext, root, "sid"] }, ""] }]
+            - if: { condition: { lt: [sidx, 0] }, then: [{ return: [] }] }
+            - decl: [sess, kontor.hypno.Sess, { at: [<.sessions, sidx] }]
+            - if: { condition: { neq: [sess.owner, one.lid] }, then: [{ return: [] }] }
+            - decl: [aidx, i32, { call: [<.agent_at, sess.machine] }]
+            - if: { condition: { lt: [aidx, 0] }, then: [{ return: [] }] }
+            - decl: [sidq, string, { call: [kontor.text.json_str, sess.sid] }]
+            - if:
+                condition: { eq: [kind, "term.in"] }
+                then:
+                  - call: [<.send_at, aidx, "{\"t\":\"term.in\",\"sid\":${sidq},\"d\":${{ call: [kontor.text.json_str, { call: [kontor.hypno.jtext, root, \"d\"] }] }}}"]
+            - if:
+                condition: { eq: [kind, "term.resize"] }
+                then:
+                  - call: [<.send_at, aidx, "{\"t\":\"term.resize\",\"sid\":${sidq},\"cols\":${{ call: [kontor.hypno.jnum, root, \"cols\"] }},\"rows\":${{ call: [kontor.hypno.jnum, root, \"rows\"] }}}"]
+            - if:
+                condition: { eq: [kind, "term.close"] }
+                then:
+                  - call: [<.send_at, aidx, "{\"t\":\"term.close\",\"sid\":${sidq}}"]
+
+      # One frame of link `idx`.
+      - def:
+          name: on_frame
+          access: public
+          static_off: ["str_cmp"]
+          args: [[idx, i32], [msg, string], [acl, ref<kontor.auth.AccessControl>]]
+          body:
+            - decl: [doc, ptr<json_doc>, { call: [json.parse, msg] }]
+            - if:
+                condition: { neq: [{ call: [json.error, doc] }, ""] }
+                then:
+                  - call: [<.drop, idx, "not json"]
+                  - return: []
+            - decl: [root, ref<json_node>, { call: [json.root, doc] }]
+            - decl: [kind, string, { call: [kontor.hypno.jtext, root, "t"] }]
+            - decl: [one, kontor.hypno.Link, { at: [<.links, idx] }]
+            - set: [one.last_ms, { call: [time.now] }]
+            - idx: [<.links, idx, one]
+            - if:
+                condition: { eq: [one.kind, "new"] }
+                then:
+                  - if: { condition: { eq: [kind, "enroll"] }, then: [{ call: [<.on_enroll, idx, root] }, { return: [] }] }
+                  - if: { condition: { eq: [kind, "hello"] }, then: [{ call: [<.on_hello, idx, root] }, { return: [] }] }
+                  - if: { condition: { eq: [kind, "operator"] }, then: [{ call: [<.on_operator, idx, root, acl] }, { return: [] }] }
+                  - call: [<.drop, idx, "no greeting"]
+                  - return: []
+            - if: { condition: { eq: [one.kind, "agent"] }, then: [{ call: [<.from_agent, idx, root, msg] }, { return: [] }] }
+            - call: [<.from_operator, idx, root]
+
+      # One round without waiting: new connections, frames, presence.
+      # Returns how many frames it handled.
+      - def:
+          name: step
+          access: public
+          static_off: ["str_cmp"]
+          args: [[acl, ref<kontor.auth.AccessControl>]]
+          return: i32
+          body:
+            - decl: [handled, i32, 0]
+            - decl: [news, i32, 0]
+            - while:
+                condition: { and: [{ lt: [news, 8] }, { eq: [{ call: [ws.poll_listener, <.listener, 0] }, 1] }] }
+                body:
+                  - decl: [conn, ws_handle, { call: [ws.accept, <.listener] }]
+                  - if:
+                      condition: { neq: [conn, null] }
+                      then:
+                        - decl: [one, kontor.hypno.Link]
+                        - set: [one.lid, <.next_lid]
+                        - set: [<.next_lid, { +: [<.next_lid, 1] }]
+                        - set: [one.conn, conn]
+                        - set: [one.since_ms, { call: [time.now] }]
+                        - set: [one.last_ms, one.since_ms]
+                        - call: [<.links.push, one]
+                  - set: [news, { +: [news, 1] }]
+            - decl: [now_ms, i64, { call: [time.now] }]
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, <.links.len] }
+                body:
+                  - decl: [one, kontor.hypno.Link, { at: [<.links, idx] }]
+                  - decl: [lid, i64, one.lid]
+                  - decl: [got, i32, { call: [ws.poll, one.conn, 0] }]
+                  - decl: [frames, i32, 0]
+                  - while:
+                      condition: { and: [{ eq: [got, 1] }, { lt: [frames, 32] }] }
+                      body:
+                        - decl: [msg, string, { call: [ws.recv, one.conn] }]
+                        - if:
+                            condition: { or: [{ eq: [msg, null] }, { eq: [msg.len, 0] }] }
+                            then:
+                              - set: [got, -1]
+                            else:
+                              - call: [<.on_frame, idx, msg, acl]
+                              - set: [handled, { +: [handled, 1] }]
+                              - set: [frames, { +: [frames, 1] }]
+                              # The frame may have dropped or moved the link.
+                              - set: [idx, { call: [<.link_at, lid] }]
+                              - set: [got, 0]
+                              - if: { condition: { ge: [idx, 0] }, then: [{ set: [got, { call: [ws.poll, one.conn, 0] }] }] }
+                  - if:
+                      condition: { lt: [idx, 0] }
+                      then:
+                        - set: [idx, 0]
+                        - set: [idx, { call: [<.first_after, lid] }]
+                      else:
+                        - set: [one, { at: [<.links, idx] }]
+                        - decl: [quiet, i64, { -: [now_ms, one.last_ms] }]
+                        - decl: [limit, i64, <.silence_ms]
+                        - if: { condition: { eq: [one.kind, "new"] }, then: [{ set: [limit, 10000] }] }
+                        - if:
+                            condition: { or: [{ lt: [got, 0] }, { and: [{ neq: [one.kind, "operator"] }, { gt: [quiet, limit] }] }] }
+                            then:
+                              - decl: [why, string, "closed"]
+                              - if: { condition: { ge: [got, 0] }, then: [{ set: [why, "silent"] }] }
+                              - call: [<.drop, idx, why]
+                            else:
+                              - set: [idx, { +: [idx, 1] }]
+            - return: [handled]
+
+      # The index of the first link created after `lid` (links stay in the
+      # order they came), so a loop goes on behind a link that went away.
+      - def:
+          name: first_after
+          access: public
+          args: [[lid, i64]]
+          return: i32
+          body:
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, <.links.len] }
+                body:
+                  - decl: [one, kontor.hypno.Link, { at: [<.links, idx] }]
+                  - if: { condition: { gt: [one.lid, lid] }, then: [{ return: [idx] }] }
+                  - set: [idx, { +: [idx, 1] }]
+            - return: [<.links.len]

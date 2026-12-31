@@ -1,0 +1,94 @@
+# kontor.hypnoapi — the HTTP endpoints of Hypno (doc/spec/hypno.md, HK-01,
+# HK-05, HK-09).  kontor.aiml routes here under its lock, or to `off` when
+# kontor.yaml has no hypno: block.
+#
+#   POST /api/v1/hypno/enrollments          admin   {name?, ttl_s?} → 201 {code, expires_ms}
+#   GET  /api/v1/hypno/machines             hypno   → 200 [machine, …]
+#   POST /api/v1/hypno/machines/:id/revoke  admin   → 200 {revoked}
+
+- namespace: kontor.hypnoapi
+
+- import: "api.aiml"
+- import: "hypno_hub.aiml"
+
+# The caller if it may do `action` ("admin" or "hypno"), else answers and
+# returns valid 0.  Anonymous callers never pass (artifact rights do not
+# grant Hypno access).
+- def:
+    name: caller
+    static_off: ["str_cmp"]
+    args: [[api, ref<kontor.api.RepositoryApi>], [xch, ref<kontor.http.Exchange>], [action, string]]
+    return: kontor.auth.Principal
+    body:
+      - decl: [none, kontor.auth.Principal]
+      - decl: [who, kontor.auth.Principal, { call: [api.licensing.caller, api.acl, xch] }]
+      - if:
+          condition: { or: [{ eq: [who.valid, 0] }, { eq: [who.kind, "anonymous"] }] }
+          then:
+            - call: [xch.set_header, "www-authenticate", "Basic realm=\"kontor\""]
+            - call: [xch.error, 401, "authentication required"]
+            - return: [none]
+      - if:
+          condition: { eq: [{ call: [api.acl.allows, who.roles, action] }, 0] }
+          then:
+            - call: [xch.error, 403, "requires the '${action}' right"]
+            - return: [none]
+      - return: [who]
+
+# Every endpoint while kontor.yaml has no hypno: block.
+- def:
+    name: off
+    args: [[xch, ref<kontor.http.Exchange>]]
+    body:
+      - call: [xch.error, 409, "hypno is off: kontor.yaml has no hypno: block"]
+
+- def:
+    name: enrollment
+    args: [[api, ref<kontor.api.RepositoryApi>], [hub, ref<kontor.hypno.Hub>], [xch, ref<kontor.http.Exchange>]]
+    body:
+      - decl: [who, kontor.auth.Principal, { call: [kontor.hypnoapi.caller, api, xch, "admin"] }]
+      - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
+      - decl: [name, string, ""]
+      - decl: [ttl, i64, 3600]
+      - decl: [text, string, { call: [xch.text] }]
+      - if:
+          condition: { gt: [text.len, 0] }
+          then:
+            - decl: [doc, ptr<json_doc>, { call: [json.parse, text] }]
+            - if:
+                condition: { neq: [{ call: [json.error, doc] }, ""] }
+                then:
+                  - call: [xch.error, 400, "the body is not JSON"]
+                  - return: []
+            - decl: [root, ref<json_node>, { call: [json.root, doc] }]
+            - set: [name, { call: [kontor.hypno.jtext, root, "name"] }]
+            - decl: [asked, i64, { call: [kontor.hypno.jnum, root, "ttl_s"] }]
+            - if: { condition: { gt: [asked, 0] }, then: [{ set: [ttl, asked] }] }
+      - if:
+          condition: { or: [{ lt: [ttl, 60] }, { gt: [ttl, 604800] }] }
+          then:
+            - call: [xch.error, 400, "ttl_s must be 60..604800"]
+            - return: []
+      - call: [xch.json, 201, { call: [hub.new_code, name, ttl, who.name] }]
+
+- def:
+    name: machines
+    args: [[api, ref<kontor.api.RepositoryApi>], [hub, ref<kontor.hypno.Hub>], [xch, ref<kontor.http.Exchange>]]
+    body:
+      - decl: [who, kontor.auth.Principal, { call: [kontor.hypnoapi.caller, api, xch, "hypno"] }]
+      - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
+      - call: [xch.json, 200, { call: [hub.machines_json] }]
+
+- def:
+    name: revoke
+    args: [[api, ref<kontor.api.RepositoryApi>], [hub, ref<kontor.hypno.Hub>], [xch, ref<kontor.http.Exchange>]]
+    body:
+      - decl: [who, kontor.auth.Principal, { call: [kontor.hypnoapi.caller, api, xch, "admin"] }]
+      - if: { condition: { eq: [who.valid, 0] }, then: [{ return: [] }] }
+      - decl: [machine, string, { call: [xch.param, "id"] }]
+      - if:
+          condition: { eq: [{ call: [hub.revoke, machine, who.name] }, 0] }
+          then:
+            - call: [xch.error, 404, "no such machine"]
+            - return: []
+      - call: [xch.json, 200, "{\"revoked\":\"${machine}\"}"]

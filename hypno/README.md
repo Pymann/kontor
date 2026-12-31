@@ -19,5 +19,6 @@ As a service: `aiml venv install hypnod --path <this folder>`, enroll into
 `<venv>/../hypno-state`, then `aiml venv service install hypnod`. Exit code 3
 (revoked or unknown machine) is not restarted.
 
-Kontor's side of `/api/v1/hypno/agent` is stage 2 and not built yet; the test
-`../tests/hypno_agent.aiml` plays Kontor.
+Kontor's side is in `../lib/hypno_hub.aiml` (stage 2, `hypno: { port: … }` in
+kontor.yaml). The test
+`../tests/hypno_agent.aiml` plays Kontor, `../tests/hypno_kontor.aiml` runs both.

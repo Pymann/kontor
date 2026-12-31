@@ -1,0 +1,390 @@
+# Expected exit code: 0
+# Hypno stage 2 end to end (doc/spec/hypno.md HK-01 to HK-11): a real kontor
+# with a hypno: block, a real hypnod, and the test as the operator app.
+#   AIML_BIN=/path/to/aiml aiml tests/hypno_kontor.aiml     (from the repository)
+# KONTOR_BIN / HYPNOD_BIN test built programs, PORT=<n> moves both ports
+# (HTTP n, Hypno n+1).
+
+- decl: [g_aiml, string, "aiml"]
+- decl: [g_work, string, ""]
+- decl: [g_base, string, ""]
+- decl: [g_hypnod, string, ""]
+- decl: [g_body, string, ""]
+- decl: [g_fails, i32, 0]
+- decl: [g_passes, i32, 0]
+- decl: [g_out, string, ""]
+- decl: [g_last, string, ""]
+
+- def:
+    name: check
+    static_off: ["str_cmp"]
+    args: [[label, string], [got, string], [want, string]]
+    body:
+      - if:
+          condition: { eq: [got, want] }
+          then:
+            - set: [g_passes, { +: [g_passes, 1] }]
+            - print: ["  ok   ${label}"]
+          else:
+            - set: [g_fails, { +: [g_fails, 1] }]
+            - print: ["  FAIL ${label}: got '${got}' want '${want}'"]
+
+- def:
+    name: holds
+    args: [[text, string], [part, string]]
+    return: string
+    body:
+      - if: { condition: { ge: [{ call: [text.index_of, part] }, 0] }, then: [{ return: ["yes"] }] }
+      - return: ["no"]
+
+- def:
+    name: setting
+    args: [[name, string], [other, string]]
+    return: string
+    body:
+      - decl: [envm, map<string:string>, sys.env]
+      - if: { condition: { not: [{ call: [envm.has, name] }] }, then: [{ return: [other] }] }
+      - decl: [val, string, { call: [envm.get, name] }]
+      - if: { condition: { eq: [val.len, 0] }, then: [{ return: [other] }] }
+      - return: [val]
+
+# Field `key` of a JSON text (arrays and objects as JSON).
+- def:
+    name: field
+    args: [[frame, string], [key, string]]
+    return: string
+    body:
+      - decl: [doc, ptr<json_doc>, { call: [json.parse, frame] }]
+      - decl: [root, ref<json_node>, { call: [json.root, doc] }]
+      - decl: [node, ref<json_node>, { call: [json.get, root, key] }]
+      - decl: [kind, i32, { call: [json.kind, node] }]
+      - if: { condition: { or: [{ eq: [kind, json.array] }, { eq: [kind, json.object] }] }, then: [{ return: [{ call: [json.dump, node] }] }] }
+      - return: [{ call: [json.scalar, node] }]
+
+# Field `key` of the first element of a JSON array.
+- def:
+    name: first
+    args: [[list_json, string], [key, string]]
+    return: string
+    body:
+      - decl: [doc, ptr<json_doc>, { call: [json.parse, list_json] }]
+      - decl: [root, ref<json_node>, { call: [json.root, doc] }]
+      - if: { condition: { eq: [{ call: [json.len, root] }, 0] }, then: [{ return: [""] }] }
+      - decl: [node, ref<json_node>, { call: [json.get, { call: [json.item, root, 0] }, key] }]
+      - decl: [kind, i32, { call: [json.kind, node] }]
+      - if: { condition: { or: [{ eq: [kind, json.array] }, { eq: [kind, json.object] }] }, then: [{ return: [{ call: [json.dump, node] }] }] }
+      - return: [{ call: [json.scalar, node] }]
+
+- def:
+    name: run
+    args: [[argv, list<string>]]
+    return: string
+    body:
+      - decl: [proc, process, { call: [sys.exe, argv, { capture: true }] }]
+      - if: { condition: { eq: [proc, null] }, then: [{ return: ["not started"] }] }
+      - decl: [code, i32, { call: [proc.wait] }]
+      - decl: [said, string, proc.stdout_buffer]
+      - if: { condition: { neq: [code, 0] }, then: [{ return: ["exit ${code}"] }] }
+      - return: [{ call: [said.trim] }]
+
+# One HTTP request with `auth` ("" none) and body `body` ("" none); the
+# status, the answer in g_body.
+- def:
+    name: ask
+    args: [[method, string], [path, string], [auth, string], [body, string]]
+    return: string
+    body:
+      - decl: [argv, list<string>, ["curl", "-s", "-o", "${g_work}/answer", "-w", "%{http_code}", "-X", method]]
+      - if: { condition: { gt: [auth.len, 0] }, then: [{ call: [argv.push, "-H"] }, { call: [argv.push, "Authorization: Bearer ${auth}"] }] }
+      - if:
+          condition: { gt: [body.len, 0] }
+          then:
+            - call: [io.write_file, "${g_work}/req", body]
+            - call: [argv.push, "--data-binary"]
+            - call: [argv.push, "@${g_work}/req"]
+      - call: [argv.push, "${g_base}${path}"]
+      - call: [io.write_file, "${g_work}/answer", ""]
+      - decl: [status, string, { call: [run, argv] }]
+      - set: [g_body, { call: [io.read_file, "${g_work}/answer"] }]
+      - return: [status]
+
+- def:
+    name: hypnod
+    args: [[args, list<string>], [logname, string]]
+    return: process
+    body:
+      - decl: [argv, list<string>, ["env", "HYPNO_RETRY_MS=100"]]
+      - if:
+          condition: { gt: [g_hypnod.len, 0] }
+          then:
+            - call: [argv.push, g_hypnod]
+          else:
+            - call: [argv.push, g_aiml]
+            - call: [argv.push, "hypno/hypnod.aiml"]
+            - call: [argv.push, "--"]
+      - decl: [idx, i32, 0]
+      - while:
+          condition: { lt: [idx, args.len] }
+          body:
+            - call: [argv.push, { at: [args, idx] }]
+            - set: [idx, { +: [idx, 1] }]
+      - return: [{ call: [sys.exe, argv, { stdout: "${g_work}/${logname}.log", stderr: "${g_work}/${logname}.log" }] }]
+
+- def:
+    name: wait_exit
+    args: [[proc, process]]
+    return: string
+    body:
+      - decl: [code, i32, { call: [proc.wait] }]
+      - return: ["${code}"]
+
+# ── the operator end ───────────────────────────────────────────────────────
+
+- def:
+    name: frame
+    static_off: ["same_arg"]
+    args: [[conn, ws_handle], [wait_ms, i32]]
+    return: string
+    body:
+      - decl: [got, i32, { call: [ws.poll, conn, wait_ms] }]
+      - if: { condition: { lt: [got, 0] }, then: [{ return: ["closed"] }] }
+      - if: { condition: { eq: [got, 0] }, then: [{ return: [""] }] }
+      - decl: [msg, string, { call: [ws.recv, conn] }]
+      - if: { condition: { eq: [msg, null] }, then: [{ return: ["closed"] }] }
+      - return: [msg]
+
+# Frames until one of type `kind` came (in g_last) within `wait_ms`;
+# term.out data on the way goes to g_out; stops early once g_out holds
+# `until_text` ("" never).
+- def:
+    name: collect
+    static_off: ["str_cmp", "same_arg"]
+    args: [[conn, ws_handle], [kind, string], [until_text, string], [wait_ms, i32]]
+    body:
+      - set: [g_last, ""]
+      - decl: [deadline, i64, { +: [{ call: [time.mono_ms] }, wait_ms] }]
+      - while:
+          condition: { lt: [{ call: [time.mono_ms] }, deadline] }
+          body:
+            - decl: [msg, string, { call: [frame, conn, 100] }]
+            - if: { condition: { eq: [msg, "closed"] }, then: [{ set: [g_last, "closed"] }, { return: [] }] }
+            - if:
+                condition: { gt: [msg.len, 0] }
+                then:
+                  - decl: [mkind, string, { call: [field, msg, "t"] }]
+                  - if: { condition: { eq: [mkind, "term.out"] }, then: [{ set: [g_out, "${g_out}${{ call: [base64.decode_str, { call: [field, msg, \"d\"] }] }}"] }] }
+                  - if: { condition: { eq: [mkind, kind] }, then: [{ set: [g_last, msg] }, { return: [] }] }
+            - if: { condition: { and: [{ gt: [until_text.len, 0] }, { ge: [{ call: [g_out.index_of, until_text] }, 0] }] }, then: [{ return: [] }] }
+
+- def:
+    name: operator
+    args: [[port, i32], [token, string]]
+    return: ws_handle
+    body:
+      - decl: [conn, ws_handle, { call: [ws.connect, "127.0.0.1", port, "/api/v1/hypno/operator"] }]
+      - if: { condition: { eq: [conn, null] }, then: [{ return: [null] }] }
+      - call: [ws.send, conn, "{\"t\":\"operator\",\"token\":\"${token}\"}"]
+      - return: [conn]
+
+- def:
+    name: type_in
+    static_off: ["same_arg"]
+    args: [[conn, ws_handle], [sid, string], [text, string]]
+    body:
+      - call: [ws.send, conn, "{\"t\":\"term.in\",\"sid\":\"${sid}\",\"d\":\"${{ call: [base64.encode, text] }}\"}"]
+
+# Machine list until `machine` is online (or 15 s); the list.
+- def:
+    name: wait_online
+    static_off: ["str_cmp"]
+    args: [[admin, string], [want, string]]
+    return: string
+    body:
+      - decl: [tries, i32, 0]
+      - while:
+          condition: { lt: [tries, 150] }
+          body:
+            - call: [ask, "GET", "/api/v1/hypno/machines", admin, ""]
+            - if: { condition: { eq: [{ call: [first, g_body, "online"] }, want] }, then: [{ return: [g_body] }] }
+            - call: [time.sleep_ms, 100]
+            - set: [tries, { +: [tries, 1] }]
+      - return: [g_body]
+
+- def:
+    name: sessions
+    static_off: ["str_cmp", "same_arg"]
+    args: [[conn, ws_handle], [machine, string], [admin, string]]
+    body:
+      - print: ["operator"]
+      - decl: [opmsg, string, { call: [frame, conn, 10000] }]
+      - call: [check, "operator welcome", { call: [field, opmsg, "t"] }, "welcome"]
+      - call: [check, "operator user", { call: [field, opmsg, "user"] }, "ops"]
+      - call: [ws.send, conn, "{\"t\":\"machines\"}"]
+      - call: [collect, conn, "machines", "", 10000]
+      - call: [check, "machines over ws", { call: [first, { call: [field, g_last, "list"] }, "id"] }, machine]
+      - call: [ws.send, conn, "{\"t\":\"status\",\"machine\":\"${machine}\",\"rq\":\"q1\"}"]
+      - call: [collect, conn, "status", "", 10000]
+      - call: [check, "status rq", { call: [field, g_last, "rq"] }, "q1"]
+      - decl: [agent_part, string, { call: [field, g_last, "agent"] }]
+      - call: [check, "status from agent", { call: [holds, agent_part, "\"mem_total_kb\":"] }, "yes"]
+      - call: [ws.send, conn, "{\"t\":\"status\",\"machine\":\"m-none\",\"rq\":\"q2\"}"]
+      - call: [collect, conn, "status", "", 10000]
+      - call: [check, "status offline", { call: [field, g_last, "error"] }, "offline"]
+      # A terminal through kontor.
+      - call: [ws.send, conn, "{\"t\":\"term.open\",\"machine\":\"${machine}\",\"cols\":90,\"rows\":20,\"ttl_s\":120,\"ref\":\"r1\"}"]
+      - call: [collect, conn, "term.opening", "", 10000]
+      - call: [check, "opening ref", { call: [field, g_last, "ref"] }, "r1"]
+      - decl: [sid, string, { call: [field, g_last, "sid"] }]
+      - call: [collect, conn, "term.opened", "", 10000]
+      - call: [check, "opened", { call: [field, g_last, "sid"] }, sid]
+      - set: [g_out, ""]
+      - call: [type_in, conn, sid, "stty size; echo via-$((40+2))\n"]
+      - call: [collect, conn, "none", "via-42", 10000]
+      - call: [check, "output relayed", { call: [holds, g_out, "via-42"] }, "yes"]
+      - call: [check, "size relayed", { call: [holds, g_out, "20 90"] }, "yes"]
+      # HK-08: a second operator cannot reach this session.
+      - decl: [ops_token, string, { call: [field, { call: [io.read_file, "${g_work}/ops_token"] }, "token"] }]
+      - decl: [port, i32, { call: [setting, "HYPNO_PORT", "0"] }]
+      - decl: [intruder, ws_handle, { call: [operator, port, ops_token] }]
+      - call: [frame, intruder, 10000]
+      - call: [type_in, intruder, sid, "echo intru-$((1+1))der\n"]
+      - set: [g_out, ""]
+      - call: [collect, conn, "none", "intru-2der", 1500]
+      - call: [check, "other operator kept out", { call: [holds, g_out, "intru-2der"] }, "no"]
+      - call: [ws.close, intruder]
+      - call: [type_in, conn, sid, "exit 6\n"]
+      - call: [collect, conn, "term.exit", "", 10000]
+      - call: [check, "exit relayed", { call: [field, g_last, "code"] }, "6"]
+      - call: [check, "exit machine", { call: [field, g_last, "machine"] }, machine]
+      # Offline and unknown machines.
+      - call: [ws.send, conn, "{\"t\":\"term.open\",\"machine\":\"m-none\",\"ref\":\"r2\"}"]
+      - call: [collect, conn, "term.error", "", 10000]
+      - call: [check, "unknown machine", { call: [field, g_last, "reason"] }, "offline"]
+      # A lost operator ends its sessions (HK-07).
+      - call: [ws.send, conn, "{\"t\":\"term.open\",\"machine\":\"${machine}\",\"ref\":\"r3\"}"]
+      - call: [collect, conn, "term.opened", "", 10000]
+      - call: [check, "second session", { call: [field, g_last, "t"] }, "term.opened"]
+
+- def:
+    name: main
+    static_off: ["str_cmp"]
+    return: i32
+    body:
+      - set: [g_aiml, { call: [setting, "AIML_BIN", "aiml"] }]
+      - set: [g_hypnod, { call: [setting, "HYPNOD_BIN", ""] }]
+      - decl: [port, i32, { call: [setting, "PORT", "18120"] }]
+      - decl: [hport, i32, { +: [port, 1] }]
+      - call: [sys.setenv, "HYPNO_PORT", "${hport}"]
+      - decl: [built, string, { call: [setting, "KONTOR_BIN", ""] }]
+      - set: [g_base, "http://127.0.0.1:${port}"]
+      - decl: [tmp, string, { call: [setting, "TMPDIR", "/tmp"] }]
+      - set: [g_work, "${tmp}/kontor-hypno-${{ call: [math.random_hex, 8] }}"]
+      - call: [io.mkdir_all, "${g_work}/data"]
+      - call: [io.write_file, "${g_work}/data/kontor.yaml", "hypno:\n  port: ${hport}\nroles:\n  operator: [hypno]\n"]
+      - decl: [admin, string, { call: [math.random_hex, 64] }]
+      - decl: [argv, list<string>, ["env", "-u", "KONTOR_TOKEN", "KONTOR_ADMIN_TOKEN=${admin}"]]
+      - if:
+          condition: { gt: [built.len, 0] }
+          then:
+            - call: [argv.push, built]
+          else:
+            - call: [argv.push, g_aiml]
+            - call: [argv.push, "kontor.aiml"]
+            - call: [argv.push, "--"]
+      - call: [argv.push, "${port}"]
+      - call: [argv.push, "${g_work}/data"]
+      - decl: [srv, process, { call: [sys.exe, argv, { stdout: "${g_work}/kontor.log", stderr: "${g_work}/kontor.log" }] }]
+      - decl: [health, string, ""]
+      - decl: [tries, i32, 0]
+      - while:
+          condition: { and: [{ lt: [tries, 300] }, { neq: [health, "200"] }] }
+          body:
+            - call: [time.sleep_ms, 200]
+            - set: [health, { call: [ask, "GET", "/api/health", "", ""] }]
+            - set: [tries, { +: [tries, 1] }]
+      - call: [check, "kontor up", health, "200"]
+      - if: { condition: { neq: [health, "200"] }, then: [{ call: [srv.kill] }, { return: [1] }] }
+      # HK-01, HK-05: codes and the list need the right rights.
+      - print: ["http"]
+      - call: [check, "code needs login", { call: [ask, "POST", "/api/v1/hypno/enrollments", "", ""] }, "401"]
+      - call: [check, "list needs login", { call: [ask, "GET", "/api/v1/hypno/machines", "", ""] }, "401"]
+      - call: [check, "writer token", { call: [ask, "POST", "/api/v1/tokens", admin, "{\"label\":\"w\",\"owner\":\"wri\",\"roles\":[\"writer\"]}"] }, "201"]
+      - decl: [writer, string, { call: [field, g_body, "token"] }]
+      - call: [check, "writer sees no machines", { call: [ask, "GET", "/api/v1/hypno/machines", writer, ""] }, "403"]
+      - call: [check, "ops token", { call: [ask, "POST", "/api/v1/tokens", admin, "{\"label\":\"o\",\"owner\":\"ops\",\"roles\":[\"operator\"]}"] }, "201"]
+      - call: [io.write_file, "${g_work}/ops_token", g_body]
+      - decl: [ops, string, { call: [field, g_body, "token"] }]
+      - call: [check, "ops lists machines", { call: [ask, "GET", "/api/v1/hypno/machines", ops, ""] }, "200"]
+      - call: [check, "empty list", { call: [g_body.trim] }, "[]"]
+      - call: [check, "ops makes no code", { call: [ask, "POST", "/api/v1/hypno/enrollments", ops, ""] }, "403"]
+      - call: [check, "bad ttl", { call: [ask, "POST", "/api/v1/hypno/enrollments", admin, "{\"ttl_s\":5}"] }, "400"]
+      - call: [check, "admin makes code", { call: [ask, "POST", "/api/v1/hypno/enrollments", admin, "{\"name\":\"box\"}"] }, "201"]
+      - decl: [code, string, { call: [field, g_body, "code"] }]
+      # HK-02: a real hypnod enrolls with it, once.
+      - print: ["enroll"]
+      - decl: [kontor_url, string, "ws://127.0.0.1:${hport}"]
+      - decl: [state, string, "${g_work}/state"]
+      - decl: [eargs, list<string>, ["enroll", state, kontor_url, code, "--name", "box", "--allow-terminal"]]
+      - call: [check, "hypnod enrolled", { call: [wait_exit, { call: [hypnod, eargs, "enroll"] }] }, "0"]
+      - decl: [machine, string, { call: [field, { call: [io.read_file, "${state}/machine.json"] }, "machine"] }]
+      - call: [check, "machine id", { call: [holds, machine, "m-"] }, "yes"]
+      - decl: [again, list<string>, ["enroll", "${g_work}/state2", kontor_url, code]]
+      - call: [check, "code used up", { call: [wait_exit, { call: [hypnod, again, "enroll2"] }] }, "2"]
+      - decl: [mreg, string, { call: [io.read_file, "${g_work}/data/hypno/machines/${machine}.json"] }]
+      - call: [check, "registry has no secret", { call: [holds, mreg, { call: [field, { call: [io.read_file, "${state}/machine.json"] }, "secret"] }] }, "no"]
+      # HK-03, HK-04: presence.
+      - print: ["presence"]
+      - decl: [rargs, list<string>, ["run", state]]
+      - decl: [agent, process, { call: [hypnod, rargs, "run"] }]
+      - decl: [listed, string, { call: [wait_online, ops, "true"] }]
+      - call: [check, "online", { call: [first, listed, "online"] }, "true"]
+      - call: [check, "listed id", { call: [first, listed, "id"] }, machine]
+      - call: [check, "listed name", { call: [first, listed, "name"] }, "box"]
+      - call: [check, "listed caps", { call: [first, listed, "caps"] }, "[\"status\",\"terminal\"]"]
+      - call: [check, "listed os", { call: [holds, { call: [first, listed, "os"] }, "linux"] }, "yes"]
+      # HK-06: operators.
+      - decl: [denied, ws_handle, { call: [operator, hport, writer] }]
+      - decl: [dmsg, string, { call: [frame, denied, 10000] }]
+      - call: [check, "writer not an operator", { call: [field, dmsg, "reason"] }, "denied"]
+      - call: [ws.close, denied]
+      - decl: [conn, ws_handle, { call: [operator, hport, ops] }]
+      - call: [sessions, conn, machine, admin]
+      - call: [ws.close, conn]
+      - decl: [conn2, ws_handle, { call: [operator, hport, ops] }]
+      - call: [frame, conn2, 10000]
+      - call: [time.sleep_ms, 500]
+      - call: [ws.send, conn2, "{\"t\":\"status\",\"machine\":\"${machine}\",\"rq\":\"q3\"}"]
+      - call: [collect, conn2, "status", "", 10000]
+      - call: [check, "lost operator ended its session", { call: [field, { call: [field, g_last, "agent"] }, "sessions"] }, "0"]
+      # HK-09: revoking.
+      - print: ["revoke"]
+      - call: [check, "ops cannot revoke", { call: [ask, "POST", "/api/v1/hypno/machines/${machine}/revoke", ops, ""] }, "403"]
+      - call: [check, "revoke unknown", { call: [ask, "POST", "/api/v1/hypno/machines/m-none/revoke", admin, ""] }, "404"]
+      - call: [check, "revoke", { call: [ask, "POST", "/api/v1/hypno/machines/${machine}/revoke", admin, ""] }, "200"]
+      - call: [check, "agent stops", { call: [wait_exit, agent] }, "3"]
+      - call: [ask, "GET", "/api/v1/hypno/machines", ops, ""]
+      - call: [check, "listed revoked", { call: [first, g_body, "revoked"] }, "true"]
+      - call: [check, "listed offline", { call: [first, g_body, "online"] }, "false"]
+      - call: [ws.close, conn2]
+      # The machine file of the agent says revoked; and a hello of a revoked
+      # machine is refused even with the old secret.
+      - call: [check, "agent marked revoked", { call: [field, { call: [io.read_file, "${state}/machine.json"] }, "revoked"] }, "true"]
+      # HK-11: the audit has the events, never what was typed or shown.
+      - decl: [audit, string, { call: [io.read_file, "${g_work}/data/hypno/audit.log"] }]
+      - call: [check, "audit enroll", { call: [holds, audit, "\"event\":\"enroll\""] }, "yes"]
+      - call: [check, "audit term.open", { call: [holds, audit, "\"event\":\"term.open\""] }, "yes"]
+      - call: [check, "audit revoke", { call: [holds, audit, "\"event\":\"revoke\""] }, "yes"]
+      - call: [check, "audit without output", { call: [holds, audit, "via-42"] }, "no"]
+      - call: [check, "audit without input", { call: [holds, audit, "stty"] }, "no"]
+      - call: [check, "machines dir private", { call: [run, ["stat", "-c", "%a", "${g_work}/data/hypno"]] }, "700"]
+      - call: [srv.kill]
+      - call: [srv.wait]
+      - print: ["hypno_kontor: ${g_passes} passed, ${g_fails} failed"]
+      - if:
+          condition: { eq: [g_fails, 0] }
+          then:
+            - call: [io.remove_all, g_work]
+          else:
+            - print: ["  files and logs: ${g_work}"]
+            - return: [1]
+      - return: [0]

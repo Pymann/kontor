@@ -1,7 +1,8 @@
 # Hypno — target architecture
 
-Status: draft, 2026-12-31. Target architecture; the machine agent `hypnod`
-(stage 1, §Agent protocol) is being built, everything else is not implemented.
+Status: draft, 2026-12-31. Target architecture. Built: the machine agent
+`hypnod` (stage 1, §Agent protocol) and Kontor's interface (stage 2,
+§Kontor interface). Not built: the operator app, the desktop, separate relays.
 
 ## Goal
 
@@ -247,6 +248,68 @@ base64 encoded in `d`. Numbers marked HY-nn are rules the tests check.
   `shell` (default the service user's login shell, else `/bin/sh`),
   `max_sessions` (default 4) and `max_session_s` (default 28800). Kontor
   cannot change it.
+
+## Kontor interface (stage 2)
+
+Kontor listens for agents and operator apps on a port of its own, given in
+`kontor.yaml`; without the block Hypno is off and its HTTP endpoints answer
+409. With a `tls:` block the port speaks `wss://` with the same certificate.
+
+```yaml
+hypno:
+  port: 8444
+roles:
+  operator: [hypno]          # the right to see machines and open terminals
+```
+
+The first frame of a connection says who it is: `enroll` or `hello` (an
+agent, HY-02/HY-03) or `operator`. The rules the tests check:
+
+- **HK-01 Enrollment codes.** `POST /api/v1/hypno/enrollments`
+  `{name?, ttl_s?}` needs `admin` and answers `201 {code, expires_ms}`.
+  `ttl_s` is 60 to 604800, default 3600. Kontor stores only the code's
+  SHA-256.
+- **HK-02 Enrolling.** A valid, unexpired code is used up by its first use
+  (also when it fails). Kontor makes the machine id (`m-` + 16 hex) and the
+  secret, answers `enrolled` and stores the secret's SHA-256, never the
+  secret, in `<data>/hypno/machines/<id>.json`.
+- **HK-03 Hello.** Unknown machine: reject `unknown`; revoked: `revoked`;
+  wrong secret: `secret` (compared in constant time). A second connection of
+  the same machine replaces the first.
+- **HK-04 Presence.** An agent that sends nothing for 60 seconds is dropped.
+  A connection that does not greet within 10 seconds is dropped.
+- **HK-05 Machine list.** `GET /api/v1/hypno/machines` (right `hypno`) and
+  the operator frame `{"t":"machines"}` list every registered machine:
+  `id, online, revoked, enrolled_ms, name, caps`, and while online also
+  `host, os, arch, agent, since_ms, last_seen_ms`.
+- **HK-06 Operators.** `{"t":"operator","token":<Kontor token>}` is
+  answered with `{"t":"welcome","user":…}` when the token is valid and its
+  roles grant `hypno` (or `*`); otherwise reject `denied`. Artifact rights
+  (`read`, `write`, …) and anonymous access never grant it.
+- **HK-07 Sessions.** The operator sends `term.open {machine, cols, rows,
+  ttl_s, ref}`. Kontor picks the `sid` and the end (`ttl_s` default 3600,
+  at most 28800), answers `term.opening {ref, sid, machine, until}` and
+  sends `term.open` with the operator's name as `who` to the agent; offline
+  or terminal-less machines give `term.error` `offline` / `denied`.
+  `term.opened`, `term.out`, `term.exit`, `term.error` come back to the
+  operator. An operator that leaves ends its sessions; an agent that leaves
+  ends them with reason `lost`.
+- **HK-08 Only the owner.** `term.in`, `term.resize`, `term.close` reach a
+  session only from the operator connection that opened it.
+- **HK-09 Revoking.** `POST /api/v1/hypno/machines/<id>/revoke` needs
+  `admin`: the registry marks the machine revoked, its sessions end, an
+  online agent gets `revoke` (and stops, HY-11).
+- **HK-10 Status.** `{"t":"status","machine","rq"}` from an operator goes
+  to the agent and comes back as `{"t":"status","machine","rq","agent":{…}}`,
+  or with `"error":"offline"`.
+- **HK-11 Audit.** `<data>/hypno/audit.log` holds one JSON line per code,
+  enrollment, refusal, connect, disconnect, operator login, session start
+  and end, revocation. Never terminal content or secrets. `<data>/hypno` is
+  mode 0700.
+
+One thread serves the Hypno port. It polls every connection without
+waiting, under Kontor's lock, so a long request elsewhere (a large upload
+being repacked) delays terminal traffic for that time.
 
 ## Open decisions
 

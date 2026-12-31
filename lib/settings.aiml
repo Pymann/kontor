@@ -59,7 +59,7 @@
                   - decl: [scoped, list<string>, ["read", "write", "delete", "*"]]
                   - if: { condition: { lt: [{ call: [scoped.index_of, { call: [act.substr, 0, at_pos] }] }, 0] }, then: [{ return: [0] }] }
                   - return: [{ call: [acl.valid_scope, { call: [act.substr, { +: [at_pos, 1] }] }] }]
-            - decl: [names, list<string>, ["read", "write", "delete", "admin", "webhook_admin", "*"]]
+            - decl: [names, list<string>, ["read", "write", "delete", "admin", "webhook_admin", "hypno", "*"]]
             - if: { condition: { ge: [{ call: [names.index_of, act] }, 0] }, then: [{ return: [1] }] }
             - return: [0]
 

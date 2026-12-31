@@ -742,7 +742,7 @@
                   - call: [xch.error, 401, "authentication required"]
                   - return: []
             # FW-25: the rights the roles grant, so a client shows what it may use.
-            - decl: [actions, list<string>, ["read", "write", "delete", "admin", "webhook_admin"]]
+            - decl: [actions, list<string>, ["read", "write", "delete", "admin", "webhook_admin", "hypno"]]
             - decl: [granted, string, ""]
             - decl: [aidx, i32, 0]
             - while:
