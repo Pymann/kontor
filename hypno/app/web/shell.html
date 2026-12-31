@@ -5,18 +5,37 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
   <title>Hypno</title>
   <style>
-    html, body { margin: 0; padding: 0; background: #0e1014; overflow: hidden; height: 100%; }
-    canvas#canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+    html, body { margin: 0; padding: 0; background: #0e1014; overflow: hidden;
+                 position: fixed; left: 0; top: 0; right: 0; bottom: 0; }
+    canvas#canvas { display: block; position: fixed; left: 0; top: 0; touch-action: none; }
   </style>
 </head>
 <body>
   <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
   <script>
-    // Canvas 1:1 to the CSS size, like the_unknown.
+    // The canvas covers exactly what is visible (the runtime sizes its
+    // pixels as CSS size times devicePixelRatio): the visual viewport
+    // shrinks with the phone keyboard.  Focusing the hidden input below can
+    // scroll the page; it is put back at once, else the app's picture sits
+    // too high (seen on the first phone test).
     (function () {
       var c = document.getElementById('canvas');
-      function fit() { c.width = window.innerWidth; c.height = window.innerHeight; }
-      fit(); window.addEventListener('resize', fit);
+      function fit() {
+        var vv = window.visualViewport;
+        var w = Math.round(vv ? vv.width : window.innerWidth);
+        var h = Math.round(vv ? vv.height : window.innerHeight);
+        c.style.width = w + 'px'; c.style.height = h + 'px';
+        if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+        // the runtime does not pass the pixel ratio on; the app reads it here
+        try { localStorage.setItem('hypno.dpr', String(window.devicePixelRatio || 1)); } catch (e) {}
+      }
+      fit();
+      window.addEventListener('resize', fit);
+      window.addEventListener('scroll', fit);
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener('resize', fit);
+        window.visualViewport.addEventListener('scroll', fit);
+      }
     })();
     // Keyboard (doc/spec/hypno.md HA-07).  The app says in localStorage
     // "hypno.kbd" whether it wants typing ("1") or not ("0"); this page

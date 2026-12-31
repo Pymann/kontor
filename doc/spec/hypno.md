@@ -343,7 +343,11 @@ none: frames are read by `lib/frame.aiml`.
   and refreshes every 10 s; a tap opens a terminal (1 h) on an online
   machine that offers one.
 - **HA-07 Size.** The terminal follows the window (and the phone keyboard)
-  and tells the agent the new size; `A-`/`A+` change the font.
+  and tells the agent the new size; `A-`/`A+` change the font. All sizes
+  are logical pixels times the screen's pixel ratio (on the web the page
+  passes `devicePixelRatio` in storage, `hypno.dpr`), so the app is as
+  large on a phone as on a desktop; the login form is centred and keeps
+  the focused field above the keyboard.
 - **HA-08 Phone.** The APK is a WebView shell that loads the web build from
   its assets; the page asks for the keyboard through
   `AndroidKeyboard.show()`/`hide()`, a long press pastes. It trusts the

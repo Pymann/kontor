@@ -17,6 +17,8 @@
       - [press_y, f32, 0.0, { access: public }]
       # the pointer moved this far since the press (drags do not click)
       - [moved, f32, 0.0, { access: public }]
+      # how far a tap may wander, physical pixels
+      - [slop, f32, 24.0, { access: public }]
     methods:
       # Reads the mouse or touch for this frame.
       - def:
@@ -66,7 +68,7 @@
           return: i32
           body:
             - if: { condition: { eq: [<.released, 0] }, then: [{ return: [0] }] }
-            - if: { condition: { gt: [<.moved, 24.0] }, then: [{ return: [0] }] }
+            - if: { condition: { gt: [<.moved, <.slop] }, then: [{ return: [0] }] }
             - if: { condition: { eq: [{ call: [<.inside, rect, <.press_x, <.press_y] }, 0] }, then: [{ return: [0] }] }
             - return: [{ call: [<.inside, rect, <.pos_x, <.pos_y] }]
 
@@ -105,7 +107,10 @@
       - decl: [frame, i32, 0x555b66ff]
       - if: { condition: { eq: [focus, 1] }, then: [{ set: [frame, 0x6fa8ffff] }] }
       - call: [ui.draw_rect, rect.x, rect.y, rect.z, rect.w, frame]
-      - call: [ui.draw_rect, { +: [rect.x, 2.0] }, { +: [rect.y, 2.0] }, { -: [rect.z, 4.0] }, { -: [rect.w, 4.0] }, 0x15171cff]
+      # border and padding grow with the field (HiDPI)
+      - decl: [edge, f32, { call: [math.max, 2.0, { "*": [rect.w, 0.04] }] }]
+      - decl: [inset, f32, { "*": [rect.w, 0.25] }]
+      - call: [ui.draw_rect, { +: [rect.x, edge] }, { +: [rect.y, edge] }, { -: [rect.z, { "*": [edge, 2.0] }] }, { -: [rect.w, { "*": [edge, 2.0] }] }, 0x15171cff]
       - decl: [shown, string, text]
       - if:
           condition: { eq: [secret, 1] }
@@ -118,14 +123,14 @@
                   - set: [shown, "${shown}*"]
                   - set: [num, { +: [num, 1] }]
       # the end of the text stays in view
-      - decl: [room, f32, { -: [rect.z, 20.0] }]
+      - decl: [room, f32, { -: [rect.z, { "*": [inset, 2.0] }] }]
       - while:
           condition: { and: [{ gt: [shown.len, 1] }, { gt: [{ call: [ui.measure_text, shown] }, room] }] }
           body:
             - set: [shown, { call: [shown.substr, 1] }]
       - if: { condition: { eq: [focus, 1] }, then: [{ set: [shown, "${shown}_"] }] }
       - decl: [high, f32, { call: [ui.text_height] }]
-      - call: [ui.draw_text, { +: [rect.x, 10.0] }, { +: [rect.y, { /: [{ -: [rect.w, high] }, 2.0] }] }, shown, 0xf0f0f0ff]
+      - call: [ui.draw_text, { +: [rect.x, inset] }, { +: [rect.y, { /: [{ -: [rect.w, high] }, 2.0] }] }, shown, 0xf0f0f0ff]
 
 - def:
     name: rect
