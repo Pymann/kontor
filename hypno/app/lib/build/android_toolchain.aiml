@@ -1,0 +1,262 @@
+# AndroidToolchain: finds or fetches JDK 17, Gradle 8.10.2 and the Android
+# SDK for the APK build.  Taken over unchanged from the_unknown
+# (src/shared/build/android_toolchain.aiml), where it was written for the
+# same two hooks.  Used by tools/hooks/android_toolchain.aiml and
+# tools/hooks/apk.aiml (exodus-apk.json).
+#
+# Existing ones first: JAVA_HOME or ANDROID_HOME, then the Ubuntu package
+# places, then <cache>/android.  What is missing is fetched with a fixed
+# checksum, without root; the SDK only when ANDROID_SDK_LICENSE=accept.
+
+- class:
+    name: ToolPackage
+    members:
+      - [name, string, "", { access: public }]
+      - [url, string, "", { access: public }]
+      - [algo, string, "sha256", { access: public }]
+      - [digest, string, "", { access: public }]
+      - [target, string, "", { access: public }]   # Ordner unter root
+    methods:
+      - def:
+          name: make
+          access: public
+          args: [[name, string], [url, string], [algo, string], [digest, string], [target, string]]
+          body:
+            - set: [<.name, name]
+            - set: [<.url, url]
+            - set: [<.algo, algo]
+            - set: [<.digest, digest]
+            - set: [<.target, target]
+
+- class:
+    name: AndroidToolchain
+    members:
+      - [root, string, "", { access: public }]
+      - [java_home, string, "", { access: public }]
+      - [sdk_home, string, "", { access: public }]
+      - [accepted, bool, false, { access: public }]
+    methods:
+      # Cache wie bei `aiml build`: $EXODUS_CACHE, sonst der der venv.
+      - def:
+          name: root_for
+          access: public
+          return: string
+          args: [[cache, string], [venv, string]]
+          body:
+            - if: [{ gt: [cache.len, 0] }, true]
+              then:
+                - return: "${cache}/android"
+            - if: [{ gt: [venv.len, 0] }, true]
+              then:
+                - return: "${venv}/__exodus_cache/android"
+            - return: "__exodus_cache/android"
+
+      # Gradle 8.10.2 und das Android-Plugin 8.7.3 laufen mit JDK 17.
+      - def:
+          name: java_ok
+          access: public
+          return: bool
+          args: [[home, string]]
+          body:
+            - if: [{ eq: [home.len, 0] }, true]
+              then:
+                - return: false
+            - if: [{ not: { call: [io.is_file, "${home}/bin/javac"] } }, true]
+              then:
+                - return: false
+            - decl: [release, string, { call: [io.read_file, "${home}/release"] }]
+            - return: { call: [release.contains, "JAVA_VERSION=\"17"] }
+
+      - def:
+          name: sdk_ok
+          access: public
+          return: bool
+          args: [[home, string]]
+          body:
+            - if: [{ eq: [home.len, 0] }, true]
+              then:
+                - return: false
+            - if: [{ not: { call: [io.is_file, "${home}/platforms/android-35/android.jar"] } }, true]
+              then:
+                - return: false
+            - return: { call: [io.is_file, "${home}/build-tools/34.0.0/apksigner"] }
+
+      - def:
+          name: gradle
+          access: public
+          return: string
+          body:
+            - return: "${<.root}/gradle-8.10.2/bin/gradle"
+
+      - def:
+          name: build_tool
+          access: public
+          return: string
+          args: [[tool, string]]
+          body:
+            - return: "${<.sdk_home}/build-tools/34.0.0/${tool}"
+
+      # Umgebung lesen und nachsehen, was schon da ist.
+      - def:
+          name: locate
+          access: public
+          args: [[cache, string], [venv, string], [java, string], [sdk, string], [license, string]]
+          body:
+            - set: [<.root, { call: [<.root_for, cache, venv] }]
+            - set: [<.accepted, { eq: [license, "accept"] }]
+            - set: [<.java_home, ""]
+            - decl: [javas, list<string>, [java, "/usr/lib/jvm/java-17-openjdk-amd64", "${<.root}/jdk-17"]]
+            - decl: [home_idx, i32, 0]
+            - while:
+                condition: { lt: [home_idx, javas.len] }
+                body:
+                  - decl: [home, string, { at: [javas, home_idx] }]
+                  - if: [{ and: [{ eq: [<.java_home.len, 0] }, { call: [<.java_ok, home] }] }, true]
+                    then:
+                      - set: [<.java_home, home]
+                  - set: [home_idx, { +: [home_idx, 1] }]
+            - set: [<.sdk_home, ""]
+            - decl: [sdks, list<string>, [sdk, "/usr/lib/android-sdk", "${<.root}/sdk"]]
+            - decl: [place_idx, i32, 0]
+            - while:
+                condition: { lt: [place_idx, sdks.len] }
+                body:
+                  - decl: [place, string, { at: [sdks, place_idx] }]
+                  - if: [{ and: [{ eq: [<.sdk_home.len, 0] }, { call: [<.sdk_ok, place] }] }, true]
+                    then:
+                      - set: [<.sdk_home, place]
+                  - set: [place_idx, { +: [place_idx, 1] }]
+
+      - def:
+          name: locate_env
+          access: public
+          body:
+            - decl: [vars, map<string:string>, { call: [sys.env] }]
+            - decl: [cache, string, { call: [vars.get, "EXODUS_CACHE"] }]
+            - decl: [venv, string, { call: [vars.get, "AIML_VENV"] }]
+            - decl: [java, string, { call: [vars.get, "JAVA_HOME"] }]
+            - decl: [sdk, string, { call: [vars.get, "ANDROID_HOME"] }]
+            - decl: [license, string, { call: [vars.get, "ANDROID_SDK_LICENSE"] }]
+            - call: [<.locate, cache, venv, java, sdk, license]
+
+      - def:
+          name: run
+          access: public
+          return: bool
+          args: [[argv, list<string>]]
+          body:
+            - decl: [proc, process, { call: [sys.exe, argv] }]
+            - if: [{ eq: [proc, null] }, true]
+              then:
+                - return: false
+            - return: { eq: [{ call: [proc.wait] }, 0] }
+
+      - def:
+          name: digest_ok
+          access: public
+          return: bool
+          args: [[file, string], [algo, string], [digest, string]]
+          body:
+            - decl: [argv, list<string>, ["${algo}sum", file]]
+            - decl: [proc, process, { call: [sys.exe, argv, { capture: true, timeout: 120000 }] }]
+            - if: [{ eq: [proc, null] }, true]
+              then:
+                - return: false
+            - if: [{ neq: [{ call: [proc.wait] }, 0] }, true]
+              then:
+                - return: false
+            - decl: [out, string, proc.stdout_buffer]
+            - return: { call: [out.starts_with, "${digest} "] }
+
+      # Laden, pruefen, entpacken, erst dann an den Platz schieben.  Jedes
+      # Archiv hat genau einen Ordner als Wurzel.
+      - def:
+          name: fetch
+          access: public
+          return: bool
+          args: [[pack, ref<ToolPackage>]]
+          body:
+            - decl: [work, string, "${<.root}/_download/${pack.name}"]
+            - decl: [archive, string, "${work}/archiv"]
+            - decl: [unpacked, string, "${work}/inhalt"]
+            - decl: [target, string, "${<.root}/${pack.target}"]
+            - call: [io.remove_all, work]
+            - call: [io.mkdir_all, unpacked]
+            - print: ["android_toolchain: lade ${pack.name} von ${pack.url}"]
+            - decl: [get, list<string>, ["curl", "-fsSL", "--proto", "=https,file", "--retry", "3", "-o", archive, pack.url]]
+            - if: [{ not: { call: [<.run, get] } }, true]
+              then:
+                - print: ["android_toolchain: ${pack.name} nicht ladbar"]
+                - return: false
+            - if: [{ not: { call: [<.digest_ok, archive, pack.algo, pack.digest] } }, true]
+              then:
+                - print: ["android_toolchain: ${pack.name} hat nicht die Pruefsumme ${pack.digest}"]
+                - call: [io.remove_all, work]
+                - return: false
+            - decl: [unpack, list<string>, ["unzip", "-q", archive, "-d", unpacked]]
+            - if: [{ call: [pack.url.ends_with, ".tar.gz"] }, true]
+              then:
+                - set: [unpack, ["tar", "-xzf", archive, "-C", unpacked]]
+            - if: [{ not: { call: [<.run, unpack] } }, true]
+              then:
+                - print: ["android_toolchain: ${pack.name} nicht entpackbar"]
+                - return: false
+            - decl: [entries, list<path>, { call: [io.list_dir, unpacked] }]
+            - if: [{ neq: [entries.len, 1] }, true]
+              then:
+                - print: ["android_toolchain: ${pack.name} hat nicht genau einen Wurzelordner"]
+                - return: false
+            - decl: [inner, path, { at: [entries, 0] }]
+            - decl: [parent, list<string>, ["mkdir", "-p", target]]
+            - if: [{ not: { call: [<.run, parent] } }, true]
+              then:
+                - return: false
+            - call: [io.remove_all, target]
+            - decl: [move, list<string>, ["mv", "${inner}", target]]
+            - if: [{ not: { call: [<.run, move] } }, true]
+              then:
+                - return: false
+            - call: [io.remove_all, work]
+            - return: true
+
+      # Alles Fehlende holen.  Das SDK zuerst pruefen: ohne Lizenz wird gar
+      # nichts geladen.
+      - def:
+          name: install
+          access: public
+          return: bool
+          body:
+            - if: [{ and: [{ eq: [<.sdk_home.len, 0] }, { not: <.accepted }] }, true]
+              then:
+                - print: ["android_toolchain: Android-SDK fehlt (Plattform 35, Build-Tools 34.0.0)."]
+                - print: ["  Lizenz lesen: https://developer.android.com/studio/terms"]
+                - print: ["  Annehmen und laden: ANDROID_SDK_LICENSE=accept aiml build -c exodus-apk.json"]
+                - print: ["  Oder per apt: sudo apt install google-android-platform-35-installer google-android-build-tools-34.0.0-installer"]
+                - return: false
+            - decl: [pack, ptr<ToolPackage>, { new: ToolPackage }]
+            - if: [{ eq: [<.java_home.len, 0] }, true]
+              then:
+                - call: [pack.make, "jdk-17", "https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2/OpenJDK17U-jdk_x64_linux_hotspot_17.0.21.1_2.tar.gz", "sha256", "0b0ac5eab6db6abaec68c9913bcddb31321e5da411c45073d520d9c125e6f7b4", "jdk-17"]
+                - if: [{ not: { call: [<.fetch, pack] } }, true]
+                  then:
+                    - return: false
+                - set: [<.java_home, "${<.root}/jdk-17"]
+            - if: [{ not: { call: [io.is_file, { call: [<.gradle] }] } }, true]
+              then:
+                - call: [pack.make, "gradle", "https://services.gradle.org/distributions/gradle-8.10.2-bin.zip", "sha256", "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26", "gradle-8.10.2"]
+                - if: [{ not: { call: [<.fetch, pack] } }, true]
+                  then:
+                    - return: false
+            - if: [{ eq: [<.sdk_home.len, 0] }, true]
+              then:
+                # Google nennt fuer das SDK nur SHA-1 (repository2-3.xml).
+                - call: [pack.make, "platform-35", "https://dl.google.com/android/repository/platform-35_r02.zip", "sha1", "0bb560a90a7a2cbd0dd8348224d518b638fe7949", "sdk/platforms/android-35"]
+                - if: [{ not: { call: [<.fetch, pack] } }, true]
+                  then:
+                    - return: false
+                - call: [pack.make, "build-tools-34", "https://dl.google.com/android/repository/build-tools_r34-linux.zip", "sha1", "d6d58e0c6925a9e4d9a541e84cd1f405c2f9d2a9", "sdk/build-tools/34.0.0"]
+                - if: [{ not: { call: [<.fetch, pack] } }, true]
+                  then:
+                    - return: false
+                - set: [<.sdk_home, "${<.root}/sdk"]
+            - return: true

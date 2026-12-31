@@ -1,0 +1,212 @@
+# Expected exit code: 0
+# The terminal screen and the keys of the Hypno operator app
+# (doc/spec/hypno.md HA-01 to HA-04), without a window or a network.
+#   AIML_BIN=/path/to/aiml aiml tests/hypno_vt.aiml     (from the repository)
+
+- import: "../hypno/app/lib/vt.aiml"
+- import: "../hypno/app/lib/keys.aiml"
+- import: "../hypno/app/lib/frame.aiml"
+
+- decl: [g_fails, i32, 0]
+- decl: [g_passes, i32, 0]
+
+- def:
+    name: check
+    static_off: ["str_cmp"]
+    args: [[label, string], [got, string], [want, string]]
+    body:
+      - if:
+          condition: { eq: [got, want] }
+          then:
+            - set: [g_passes, { +: [g_passes, 1] }]
+            - print: ["  ok   ${label}"]
+          else:
+            - set: [g_fails, { +: [g_fails, 1] }]
+            - print: ["  FAIL ${label}: got '${got}' want '${want}'"]
+
+- def:
+    name: num
+    args: [[label, string], [got, i32], [want, i32]]
+    body:
+      - call: [check, label, "${got}", "${want}"]
+
+# Feeds the bytes of `text` (natively there are byte functions).
+- def:
+    name: feed_text
+    args: [[scr, ref<hypno.vt.Screen>], [text, string]]
+    body:
+      - decl: [raw, buffer<u8>, { call: [bytes.from_string, text] }]
+      - decl: [codes, list<i32>, []]
+      - decl: [num, i32, 0]
+      - while:
+          condition: { lt: [num, raw.len] }
+          body:
+            - call: [codes.push, { call: [bytes.u8, raw, num] }]
+            - set: [num, { +: [num, 1] }]
+      - call: [scr.feed, codes]
+
+- def:
+    name: fresh
+    args: [[cols, i32], [rows, i32]]
+    return: ptr<hypno.vt.Screen>
+    body:
+      - decl: [scr, ptr<hypno.vt.Screen>, { new: hypno.vt.Screen }]
+      - call: [scr.setup, cols, rows]
+      - return: [scr]
+
+- def:
+    name: main
+    return: i32
+    body:
+      - print: ["HA-01: text, wrapping, control characters"]
+      - decl: [scr, ptr<hypno.vt.Screen>, { call: [fresh, 10, 4] }]
+      - call: [feed_text, scr, "hello\r\nworld"]
+      - call: [check, "line 0", { call: [scr.line, 0] }, "hello"]
+      - call: [check, "line 1", { call: [scr.line, 1] }, "world"]
+      - call: [num, "cursor x", scr.curx, 5]
+      - call: [num, "cursor y", scr.cury, 1]
+      - call: [feed_text, scr, "\r\n0123456789AB"]
+      - call: [check, "wraps at 10", { call: [scr.line, 2] }, "0123456789"]
+      - call: [check, "rest on next line", { call: [scr.line, 3] }, "AB"]
+      - call: [feed_text, scr, "\r\nscroll"]
+      - call: [check, "scrolled up", { call: [scr.line, 0] }, "world"]
+      - call: [check, "last line", { call: [scr.line, 3] }, "scroll"]
+      - call: [num, "one line in the history", scr.hist_count, 1]
+      - call: [check, "history keeps it", { call: [scr.history_line, 1] }, "hello"]
+      - call: [feed_text, scr, "\bX\tY"]
+      - call: [check, "backspace and tab", { call: [scr.line, 3] }, "scrolX  Y"]
+      - call: [feed_text, scr, "\x07\r"]
+      - call: [num, "carriage return", scr.curx, 0]
+      - call: [feed_text, scr, "hé─😀"]
+      - call: [check, "UTF-8 shown", { call: [scr.line, 3] }, "hé-?lX  Y"]
+
+      - print: ["HA-02: cursor movement and erasing"]
+      - set: [scr, { call: [fresh, 10, 4] }]
+      - call: [feed_text, scr, "abcdefghij\r\nklmnopqrst\x1b[1;1H"]
+      - call: [num, "home x", scr.curx, 0]
+      - call: [num, "home y", scr.cury, 0]
+      - call: [feed_text, scr, "\x1b[2;5H*"]
+      - call: [check, "CUP row 2 col 5", { call: [scr.line, 1] }, "klmn*pqrst"]
+      - call: [feed_text, scr, "\x1b[K"]
+      - call: [check, "erase to end of line", { call: [scr.line, 1] }, "klmn*"]
+      - call: [feed_text, scr, "\x1b[1;3H\x1b[1K"]
+      - call: [check, "erase to start of line", { call: [scr.line, 0] }, "   defghij"]
+      - call: [feed_text, scr, "\x1b[2J"]
+      - call: [check, "erase display", "${{ call: [scr.line, 0] }}${{ call: [scr.line, 1] }}", ""]
+      - call: [feed_text, scr, "\x1b[3;4Habc\x1b[2D\x1b[A\x1b[2C#"]
+      - call: [num, "CUB/CUU/CUF x", scr.curx, 7]
+      - call: [check, "CUB/CUU/CUF", { call: [scr.line, 1] }, "      #"]
+      - call: [feed_text, scr, "\x1b[3;1H\x1b[2P"]
+      - call: [check, "delete chars", { call: [scr.line, 2] }, " abc"]
+      - call: [feed_text, scr, "\x1b[3@"]
+      - call: [check, "insert chars", { call: [scr.line, 2] }, "    abc"]
+      - call: [feed_text, scr, "\x1b[3;2H\x1b[2X"]
+      - call: [check, "erase chars", { call: [scr.line, 2] }, "    abc"]
+      - call: [feed_text, scr, "\x1b[3;5H\x1b[2X"]
+      - call: [check, "erase chars at abc", { call: [scr.line, 2] }, "      c"]
+      - call: [feed_text, scr, "\x1b[5G!"]
+      - call: [check, "column absolute", { call: [scr.line, 2] }, "    ! c"]
+      - call: [feed_text, scr, "\x1b7\x1b[1;1H@\x1b8+"]
+      - call: [check, "save and restore cursor", { call: [scr.line, 2] }, "    !+c"]
+      - call: [check, "saved write went home", { call: [scr.line, 0] }, "@"]
+
+      - print: ["HA-02: lines, scroll regions"]
+      - set: [scr, { call: [fresh, 6, 4] }]
+      - call: [feed_text, scr, "one\r\ntwo\r\nthree\r\nfour\x1b[2;1H\x1b[L"]
+      - call: [check, "insert line", "${{ call: [scr.line, 1] }}|${{ call: [scr.line, 2] }}|${{ call: [scr.line, 3] }}", "|two|three"]
+      - call: [feed_text, scr, "\x1b[M"]
+      - call: [check, "delete line", "${{ call: [scr.line, 1] }}|${{ call: [scr.line, 2] }}|${{ call: [scr.line, 3] }}", "two|three|"]
+      - call: [num, "delete line keeps history", scr.hist_count, 0]
+      - set: [scr, { call: [fresh, 6, 4] }]
+      - call: [feed_text, scr, "head\r\nA\r\nB\r\nfoot\x1b[2;3r"]
+      - call: [num, "region resets the cursor", scr.cury, 0]
+      - call: [feed_text, scr, "\x1b[3;1H\nC"]
+      - call: [check, "scroll only in the region", "${{ call: [scr.line, 0] }}|${{ call: [scr.line, 1] }}|${{ call: [scr.line, 2] }}|${{ call: [scr.line, 3] }}", "head|B|C|foot"]
+      - call: [feed_text, scr, "\x1b[2;1H\x1bMZ"]
+      - call: [check, "reverse index scrolls down", "${{ call: [scr.line, 1] }}|${{ call: [scr.line, 2] }}|${{ call: [scr.line, 3] }}", "Z|B|foot"]
+
+      - print: ["HA-03: colours, alternate screen, modes, answers"]
+      - set: [scr, { call: [fresh, 10, 3] }]
+      - call: [feed_text, scr, "\x1b[1;31;44mR\x1b[0mn\x1b[38;5;208mo\x1b[7mv\x1b[38;2;255;0;0mt\x1b[39;49m."]
+      - decl: [look, i32, { call: [scr.look_at, 0, 0] }]
+      - call: [num, "red fg", { call: [hypno.vt.fg_of, look] }, 1]
+      - call: [num, "blue bg", { call: [hypno.vt.bg_of, look] }, 4]
+      - call: [num, "bold", { call: [hypno.vt.has_flag, { call: [hypno.vt.flags_of, look] }, 1] }, 1]
+      - call: [num, "reset", { call: [scr.look_at, 1, 0] }, { call: [hypno.vt.plain] }]
+      - call: [num, "256 colours", { call: [hypno.vt.fg_of, { call: [scr.look_at, 2, 0] }] }, 208]
+      - call: [num, "reverse", { call: [hypno.vt.has_flag, { call: [hypno.vt.flags_of, { call: [scr.look_at, 3, 0] }] }, 2] }, 1]
+      - call: [num, "true colour to the cube", { call: [hypno.vt.fg_of, { call: [scr.look_at, 4, 0] }] }, 196]
+      - call: [num, "default fg again", { call: [hypno.vt.fg_of, { call: [scr.look_at, 5, 0] }] }, 256]
+      - call: [num, "palette red", { call: [hypno.vt.rgba, 196] }, -16776961]
+      - call: [num, "palette white", { call: [hypno.vt.rgba, 15] }, -1]
+      - call: [feed_text, scr, "\r\nmain\x1b[?1049h\x1b[Halt"]
+      - call: [num, "on the alternate screen", scr.on_alt, 1]
+      - call: [check, "alternate is blank", { call: [scr.line, 1] }, ""]
+      - call: [check, "alternate text", { call: [scr.line, 0] }, "alt"]
+      - call: [feed_text, scr, "\x1b[?1049l"]
+      - call: [check, "main screen back", { call: [scr.line, 1] }, "main"]
+      - call: [num, "cursor back", scr.curx, 4]
+      - call: [feed_text, scr, "\x1b[?1h\x1b[?25l"]
+      - call: [num, "application cursor", scr.app_cursor, 1]
+      - call: [num, "cursor hidden", scr.cursor_on, 0]
+      - call: [feed_text, scr, "\x1b]0;my title\x07\x1b]2;other\x1b\\"]
+      - call: [check, "window title", scr.title, "other"]
+      - call: [feed_text, scr, "\x1b[2;5H\x1b[6n\x1b[c"]
+      - call: [check, "cursor report and attributes", { call: [scr.take_reply] }, "\\u001b[2;5R\\u001b[?62;22c"]
+      - call: [check, "reply taken", { call: [scr.take_reply] }, ""]
+      - call: [feed_text, scr, "\x1b(0lqk\x1b(B"]
+      - call: [check, "line drawing", { call: [scr.line, 1] }, "main+-+"]
+      - call: [feed_text, scr, "\x1b[3;1H\x1b[!p\x1b[>c\x1b[?2004hok"]
+      - call: [check, "unknown sequences are skipped", { call: [scr.line, 2] }, "ok"]
+      - call: [feed_text, scr, "\x1b[3;1H"]
+      - call: [scr.feed, { call: [hypno.frame.unbase64, "/4B4"] }]
+      - call: [check, "broken UTF-8 as ?", { call: [scr.line, 2] }, "??x"]
+
+      - print: ["HA-03: resize"]
+      - set: [scr, { call: [fresh, 8, 4] }]
+      - call: [feed_text, scr, "a\r\nb\r\nc\r\nlast"]
+      - call: [scr.resize, 5, 2]
+      - call: [check, "keeps the bottom", "${{ call: [scr.line, 0] }}|${{ call: [scr.line, 1] }}", "c|last"]
+      - call: [num, "cursor row clamped", scr.cury, 1]
+      - call: [num, "cursor col clamped", scr.curx, 4]
+      - call: [scr.resize, 10, 5]
+      - call: [check, "grows", "${{ call: [scr.line, 0] }}|${{ call: [scr.line, 1] }}|${{ call: [scr.line, 4] }}", "c|last|"]
+      - decl: [ver, i64, scr.version]
+      - call: [feed_text, scr, "z"]
+      - call: [check, "version moves", "${{ gt: [scr.version, ver] }}", "true"]
+
+      - print: ["HA-04: keys, JSON-escaped"]
+      - call: [check, "enter", { call: [hypno.keys.for_key, "Enter", 0] }, "\\r"]
+      - call: [check, "backspace", { call: [hypno.keys.for_key, "Backspace", 0] }, "\\u007f"]
+      - call: [check, "up", { call: [hypno.keys.for_key, "Up", 0] }, "\\u001b[A"]
+      - call: [check, "up in application mode", { call: [hypno.keys.for_key, "Up", 1] }, "\\u001bOA"]
+      - call: [check, "page down", { call: [hypno.keys.for_key, "PageDown", 0] }, "\\u001b[6~"]
+      - call: [check, "F10", { call: [hypno.keys.for_key, "F10", 0] }, "\\u001b[21~"]
+      - call: [check, "letters send no key bytes", { call: [hypno.keys.for_key, "A", 0] }, ""]
+      - call: [check, "ctrl c", { call: [hypno.keys.with_ctrl, "C"] }, "\\u0003"]
+      - call: [check, "ctrl z", { call: [hypno.keys.with_ctrl, "Z"] }, "\\u001a"]
+      - call: [check, "ctrl 1 nothing", { call: [hypno.keys.with_ctrl, "1"] }, ""]
+      - call: [check, "escaped text", { call: [hypno.keys.escape, "a\"b\\c\r\nd\te"] }, "a\\\"b\\\\c\\rd\\te"]
+
+      - print: ["HA-05: frames without json"]
+      - decl: [frm, string, "{\"t\":\"term.out\",\"sid\":\"ab12\",\"code\":-1,\"ok\":true,\"reason\":\"say \\\"hi\\\"\",\"none\":null}"]
+      - call: [check, "string field", { call: [hypno.frame.field, frm, "sid"] }, "ab12"]
+      - call: [check, "number field", { call: [hypno.frame.field, frm, "code"] }, "-1"]
+      - call: [check, "bool field", { call: [hypno.frame.field, frm, "ok"] }, "true"]
+      - call: [check, "escaped string", { call: [hypno.frame.field, frm, "reason"] }, "say \"hi\""]
+      - call: [check, "null field", { call: [hypno.frame.field, frm, "none"] }, ""]
+      - call: [check, "missing field", { call: [hypno.frame.field, frm, "gone"] }, ""]
+      - decl: [lst, string, "{\"t\":\"machines\",\"list\":[{\"id\":\"m-1\",\"name\":\"a{b\",\"caps\":[\"status\",\"terminal\"]},{\"id\":\"m-2\",\"caps\":[]}]}"]
+      - decl: [items, list<string>, { call: [hypno.frame.objects, lst, "list"] }]
+      - call: [num, "two objects", items.len, 2]
+      - call: [check, "first id", { call: [hypno.frame.field, { at: [items, 0] }, "id"] }, "m-1"]
+      - call: [check, "brace in a string", { call: [hypno.frame.field, { at: [items, 0] }, "name"] }, "a{b"]
+      - call: [check, "second id", { call: [hypno.frame.field, { at: [items, 1] }, "id"] }, "m-2"]
+      - decl: [raw, list<i32>, { call: [hypno.frame.unbase64, "aMOpGwA="] }]
+      - call: [check, "base64 bytes", "${{ at: [raw, 0] }},${{ at: [raw, 1] }},${{ at: [raw, 2] }},${{ at: [raw, 3] }},${{ at: [raw, 4] }},${raw.len}", "104,195,169,27,0,5"]
+      - decl: [again, list<i32>, { call: [hypno.frame.unbase64, { call: [base64.encode, "Hypno ~ 42!"] }] }]
+      - call: [check, "base64 matches the runtime", "${again.len} ${{ at: [again, 10] }}", "11 33"]
+
+      - print: ["${g_passes} passed, ${g_fails} failed"]
+      - if: { condition: { gt: [g_fails, 0] }, then: [{ return: [1] }] }
+      - return: [0]

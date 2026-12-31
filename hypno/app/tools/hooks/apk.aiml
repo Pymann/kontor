@@ -1,0 +1,130 @@
+# post_linkage hook of exodus-apk.json: puts the web build into the Android
+# shell (android/), writes the network security config, builds with Gradle
+# and checks the APK (key, applicationId, versionCode).
+# Result: out/hypno_<versionCode>.apk
+#
+# HYPNO_CA may name a PEM file: the CA of a Kontor with its own
+# certificates.  It is copied into the APK and trusted next to the system
+# CAs and the CAs the user installed on the phone.  The file itself is never
+# committed (android/.gitignore).
+#
+# The signing key lives outside the repo: <venv>/hypno-apk/hypno.keystore
+# with its password in hypno.pass next to it (HYPNO_KEYSTORE_DIR elsewhere).
+
+- import: "../../lib/build/android_toolchain.aiml"
+- import: "../../lib/build/apk_check.aiml"
+
+- def:
+    name: output_of
+    return: string
+    args: [[argv, list<string>]]
+    body:
+      - decl: [proc, process, { call: [sys.exe, argv, { capture: true, timeout: 120000 }] }]
+      - if: [{ eq: [proc, null] }, true]
+        then:
+          - return: ""
+      - if: [{ neq: [{ call: [proc.wait] }, 0] }, true]
+        then:
+          - return: ""
+      - decl: [out, string, proc.stdout_buffer]
+      - return: out
+
+# res/xml/network_security_config.xml, with the own CA when `own` is 1.
+- def:
+    name: security_config
+    return: string
+    args: [[own, i32]]
+    body:
+      - decl: [extra, string, ""]
+      - if: [{ eq: [own, 1] }, true]
+        then:
+          - set: [extra, "            <certificates src=\"@raw/kontor_ca\" />\n"]
+      - return: "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- written by tools/hooks/apk.aiml -->\n<network-security-config>\n    <base-config cleartextTrafficPermitted=\"false\">\n        <trust-anchors>\n            <certificates src=\"system\" />\n            <certificates src=\"user\" />\n${extra}        </trust-anchors>\n    </base-config>\n</network-security-config>\n"
+
+- def:
+    name: main
+    return: i32
+    body:
+      - decl: [chain, ptr<AndroidToolchain>, { new: AndroidToolchain }]
+      - call: [chain.locate_env]
+      - if: [{ or: [{ eq: [chain.java_home.len, 0] }, { eq: [chain.sdk_home.len, 0] }] }, true]
+        then:
+          - print: ["apk: JDK or Android SDK missing (tools/hooks/android_toolchain.aiml)"]
+          - return: 1
+      # web files into the shell
+      - decl: [web, string, "android/app/src/main/assets/web"]
+      - call: [io.remove_all, web]
+      - call: [io.mkdir_all, web]
+      - decl: [copy, list<string>, ["cp", "out/hypno_web/hypno_web.html", "out/hypno_web/hypno_web.js", "out/hypno_web/hypno_web.wasm", "out/hypno_web/hypno_web.data", web]]
+      - if: [{ not: { call: [chain.run, copy] } }, true]
+        then:
+          - print: ["apk: web files not copied"]
+          - return: 1
+      # trust: system, user, and Kontor's own CA if given
+      - decl: [vars, map<string:string>, { call: [sys.env] }]
+      - decl: [cafile, string, { call: [vars.get, "HYPNO_CA"] }]
+      - decl: [raw, string, "android/app/src/main/res/raw"]
+      - call: [io.remove_all, raw]
+      - decl: [own, i32, 0]
+      - if: [{ gt: [cafile.len, 0] }, true]
+        then:
+          - if: [{ not: { call: [io.is_file, cafile] } }, true]
+            then:
+              - print: ["apk: HYPNO_CA ${cafile} is not a file"]
+              - return: 1
+          - call: [io.mkdir_all, raw]
+          - decl: [cacopy, list<string>, ["cp", cafile, "${raw}/kontor_ca.pem"]]
+          - if: [{ not: { call: [chain.run, cacopy] } }, true]
+            then:
+              - print: ["apk: HYPNO_CA not copied"]
+              - return: 1
+          - set: [own, 1]
+          - print: ["apk: trusts the CA from HYPNO_CA"]
+      - call: [io.mkdir_all, "android/app/src/main/res/xml"]
+      - call: [io.write_file, "android/app/src/main/res/xml/network_security_config.xml", { call: [security_config, own] }]
+      # the signing key, never in the repo
+      - decl: [keydir, string, { call: [vars.get, "HYPNO_KEYSTORE_DIR"] }]
+      - if: [{ eq: [keydir.len, 0] }, true]
+        then:
+          - set: [keydir, "${{ call: [vars.get, \"AIML_VENV\"] }}/hypno-apk"]
+      - if: [{ or: [{ not: { call: [io.is_file, "${keydir}/hypno.keystore"] } }, { not: { call: [io.is_file, "${keydir}/hypno.pass"] } }] }, true]
+        then:
+          - print: ["apk: signing key missing: ${keydir}/hypno.keystore and hypno.pass"]
+          - return: 1
+      - decl: [secret, string, { call: [io.read_file, "${keydir}/hypno.pass"] }]
+      - call: [vars.set, "HYPNO_KEYSTORE", "${keydir}/hypno.keystore"]
+      - call: [vars.set, "HYPNO_KEYSTORE_PASS", { call: [secret.trim] }]
+      # Gradle with its own JDK, SDK and cache
+      - call: [vars.set, "JAVA_HOME", chain.java_home]
+      - call: [vars.set, "ANDROID_HOME", chain.sdk_home]
+      - call: [vars.set, "ANDROID_SDK_ROOT", chain.sdk_home]
+      - call: [vars.set, "GRADLE_USER_HOME", "${chain.root}/gradle-home"]
+      - decl: [build, list<string>, [{ call: [chain.gradle] }, "assembleRelease", "--no-daemon", "--console=plain"]]
+      - decl: [gradle, process, { call: [sys.exe, build, { cwd: "android", env: vars }] }]
+      - if: [{ eq: [gradle, null] }, true]
+        then:
+          - print: ["apk: Gradle does not start"]
+          - return: 1
+      - if: [{ neq: [{ call: [gradle.wait] }, 0] }, true]
+        then:
+          - print: ["apk: Gradle build failed"]
+          - return: 1
+      # check before the APK goes to its place
+      - decl: [built, string, "android/app/build/outputs/apk/release/app-release.apk"]
+      - decl: [check, ptr<HypnoApkCheck>, { new: HypnoApkCheck }]
+      # the apksigner script looks for java only in PATH, hence the jar
+      - decl: [verify, list<string>, ["${chain.java_home}/bin/java", "-jar", { call: [chain.build_tool, "lib/apksigner.jar"] }, "verify", "--print-certs", built]]
+      - decl: [badging, list<string>, [{ call: [chain.build_tool, "aapt2"] }, "dump", "badging", built]]
+      - decl: [problem, string, { call: [check.problem, { call: [output_of, verify] }, { call: [output_of, badging] }] }]
+      - if: [{ gt: [problem.len, 0] }, true]
+        then:
+          - print: ["apk: ${problem}"]
+          - return: 1
+      - decl: [target, string, "out/hypno_${check.code}.apk"]
+      - decl: [place, list<string>, ["cp", built, target]]
+      - if: [{ not: { call: [chain.run, place] } }, true]
+        then:
+          - print: ["apk: ${target} not written"]
+          - return: 1
+      - print: ["apk: ${target} (versionCode ${check.code}, signature checked)"]
+      - return: 0

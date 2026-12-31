@@ -22,3 +22,7 @@ As a service: `aiml venv install hypnod --path <this folder>`, enroll into
 Kontor's side is in `../lib/hypno_hub.aiml` (stage 2, `hypno: { port: … }` in
 kontor.yaml). The test
 `../tests/hypno_agent.aiml` plays Kontor, `../tests/hypno_kontor.aiml` runs both.
+
+The operator app (stage 3) is in `app/`: the same aiml program runs in the
+browser and, packed by `app/exodus-apk.json`, as an Android APK
+(`../doc/spec/hypno.md`, §Operator app).

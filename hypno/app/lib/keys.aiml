@@ -1,0 +1,83 @@
+# hypno.keys — what the operator app sends for a key (doc/spec/hypno.md
+# HA-04): the bytes xterm sends, so the remote shell and its programs
+# understand them.  Everything is returned JSON-escaped (ESC is
+# "\\u001b"), ready for the "text" field of term.in (HK-12): the web
+# runtime has no byte functions to build control characters with.
+
+- namespace: hypno.keys
+
+# The bytes for key `name` (spec/44_0 §5 names), "" when the key sends
+# nothing by itself (letters and digits come as text events).  `app_cursor`
+# is the terminal's DECCKM mode.
+- def:
+    name: for_key
+    args: [[name, string], [app_cursor, i32]]
+    return: string
+    static_off: ["str_cmp"]
+    body:
+      - if: { condition: { or: [{ eq: [name, "Enter"] }, { eq: [name, "NumEnter"] }] }, then: [{ return: ["\\r"] }] }
+      - if: { condition: { eq: [name, "Backspace"] }, then: [{ return: ["\\u007f"] }] }
+      - if: { condition: { eq: [name, "Tab"] }, then: [{ return: ["\\t"] }] }
+      - if: { condition: { eq: [name, "Escape"] }, then: [{ return: ["\\u001b"] }] }
+      - decl: [lead, string, "\\u001b["]
+      - if: { condition: { eq: [app_cursor, 1] }, then: [{ set: [lead, "\\u001bO"] }] }
+      - if: { condition: { eq: [name, "Up"] }, then: [{ return: ["${lead}A"] }] }
+      - if: { condition: { eq: [name, "Down"] }, then: [{ return: ["${lead}B"] }] }
+      - if: { condition: { eq: [name, "Right"] }, then: [{ return: ["${lead}C"] }] }
+      - if: { condition: { eq: [name, "Left"] }, then: [{ return: ["${lead}D"] }] }
+      - if: { condition: { eq: [name, "Home"] }, then: [{ return: ["${lead}H"] }] }
+      - if: { condition: { eq: [name, "End"] }, then: [{ return: ["${lead}F"] }] }
+      - if: { condition: { eq: [name, "Insert"] }, then: [{ return: ["\\u001b[2~"] }] }
+      - if: { condition: { eq: [name, "Delete"] }, then: [{ return: ["\\u001b[3~"] }] }
+      - if: { condition: { eq: [name, "PageUp"] }, then: [{ return: ["\\u001b[5~"] }] }
+      - if: { condition: { eq: [name, "PageDown"] }, then: [{ return: ["\\u001b[6~"] }] }
+      - if: { condition: { eq: [name, "F1"] }, then: [{ return: ["\\u001bOP"] }] }
+      - if: { condition: { eq: [name, "F2"] }, then: [{ return: ["\\u001bOQ"] }] }
+      - if: { condition: { eq: [name, "F3"] }, then: [{ return: ["\\u001bOR"] }] }
+      - if: { condition: { eq: [name, "F4"] }, then: [{ return: ["\\u001bOS"] }] }
+      - decl: [high, list<string>, ["F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"]]
+      - decl: [codes, list<string>, ["15", "17", "18", "19", "20", "21", "23", "24"]]
+      - decl: [num, i32, 0]
+      - while:
+          condition: { lt: [num, high.len] }
+          body:
+            - if: { condition: { eq: [name, { at: [high, num] }] }, then: [{ return: ["\\u001b[${{ at: [codes, num] }}~"] }] }
+            - set: [num, { +: [num, 1] }]
+      - return: [""]
+
+# Ctrl together with key `name`: the control character (Ctrl+C is
+# "\\u0003"), "" when there is none.
+- def:
+    name: with_ctrl
+    args: [[name, string]]
+    return: string
+    static_off: ["str_cmp"]
+    body:
+      - decl: [letters, string, "ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
+      - decl: [digits, string, "0123456789abcdef"]
+      - if:
+          condition: { eq: [name.len, 1] }
+          then:
+            - decl: [pos, i32, { +: [{ call: [letters.index_of, name] }, 1] }]
+            - if:
+                condition: { gt: [pos, 0] }
+                then:
+                  - decl: [high, string, { call: [digits.substr, { /: [pos, 16] }, 1] }]
+                  - decl: [low, string, { call: [digits.substr, { "%": [pos, 16] }, 1] }]
+                  - return: ["\\u00${high}${low}"]
+      - if: { condition: { or: [{ eq: [name, "["] }, { eq: [name, "Escape"] }] }, then: [{ return: ["\\u001b"] }] }
+      - return: [""]
+
+# Typed `text` JSON-escaped: quotes, backslashes and line breaks.
+- def:
+    name: escape
+    args: [[text, string]]
+    return: string
+    body:
+      - decl: [out, string, { call: [text.replace, "\\", "\\\\"] }]
+      - set: [out, { call: [out.replace, "\"", "\\\""] }]
+      - set: [out, { call: [out.replace, "\r\n", "\n"] }]
+      - set: [out, { call: [out.replace, "\n", "\\r"] }]
+      - set: [out, { call: [out.replace, "\r", "\\r"] }]
+      - set: [out, { call: [out.replace, "\t", "\\t"] }]
+      - return: [out]

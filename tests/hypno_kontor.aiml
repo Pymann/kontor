@@ -2,8 +2,12 @@
 # Hypno stage 2 end to end (doc/spec/hypno.md HK-01 to HK-11): a real kontor
 # with a hypno: block, a real hypnod, and the test as the operator app.
 #   AIML_BIN=/path/to/aiml aiml tests/hypno_kontor.aiml     (from the repository)
+# The operator app's connection (hypno/app/lib/link.aiml, HA-05) is
+# checked against the same kontor.
 # KONTOR_BIN / HYPNOD_BIN test built programs, PORT=<n> moves both ports
 # (HTTP n, Hypno n+1).
+
+- import: "../hypno/app/lib/link.aiml"
 
 - decl: [g_aiml, string, "aiml"]
 - decl: [g_work, string, ""]
@@ -265,6 +269,87 @@
       - call: [collect, conn, "term.opened", "", 10000]
       - call: [check, "second session", { call: [field, g_last, "t"] }, "term.opened"]
 
+# The screen as text, all rows.
+- def:
+    name: screen_text
+    args: [[scr, ref<hypno.vt.Screen>]]
+    return: string
+    body:
+      - decl: [out, string, ""]
+      - decl: [row, i32, 0]
+      - while:
+          condition: { lt: [row, scr.rows] }
+          body:
+            - set: [out, "${out}${{ call: [scr.line, row] }}\n"]
+            - set: [row, { +: [row, 1] }]
+      - return: [out]
+
+# Pumps the link until `done` says so or `wait_ms` passed; "yes"/"no".
+- def:
+    name: pump_until
+    static_off: ["str_cmp"]
+    args: [[link, ref<hypno.link.Link>], [scr, ref<hypno.vt.Screen>], [what, string], [wait_ms, i64]]
+    return: string
+    body:
+      - decl: [deadline, i64, { +: [{ call: [time.mono_ms] }, wait_ms] }]
+      - while:
+          condition: { lt: [{ call: [time.mono_ms] }, deadline] }
+          body:
+            - call: [link.pump, scr, 50]
+            - if: { condition: { and: [{ eq: [what, "list"] }, { gt: [link.lists, 0] }] }, then: [{ return: ["yes"] }] }
+            - if: { condition: { and: [{ eq: [what, "opened"] }, { eq: [link.opened, 1] }] }, then: [{ return: ["yes"] }] }
+            - if: { condition: { and: [{ eq: [what, "ended"] }, { gt: [link.ended.len, 0] }] }, then: [{ return: ["yes"] }] }
+            - if:
+                condition: { eq: [{ call: [what.starts_with, "text:"] }, 1] }
+                then:
+                  - decl: [shown, string, { call: [screen_text, scr] }]
+                  - if: { condition: { ge: [{ call: [shown.index_of, { call: [what.substr, 5] }] }, 0] }, then: [{ return: ["yes"] }] }
+            - call: [time.sleep_ms, 20]
+      - return: ["no"]
+
+# HA-05: the app's link logs in, lists, opens a terminal, types, hangs up.
+- def:
+    name: app_link
+    static_off: ["str_cmp"]
+    args: [[hport, i32], [ops, string], [writer, string], [machine, string]]
+    body:
+      - print: ["app link"]
+      - decl: [scr, ptr<hypno.vt.Screen>, { new: hypno.vt.Screen }]
+      - call: [scr.setup, 60, 12]
+      - decl: [bad, ptr<hypno.link.Link>, { new: hypno.link.Link }]
+      - decl: [url, string, "ws://127.0.0.1:${hport}"]
+      - decl: [res, i32, { call: [bad.login, url, writer] }]
+      - call: [check, "app: writer refused", "${res}", "0"]
+      - call: [check, "app: says why", { call: [holds, bad.problem, "hypno"] }, "yes"]
+      - set: [res, { call: [bad.login, "127.0.0.1", ops] }]
+      - call: [check, "app: bad address", "${res}", "0"]
+      - decl: [link, ptr<hypno.link.Link>, { new: hypno.link.Link }]
+      - set: [res, { call: [link.login, url, ops] }]
+      - call: [check, "app: login", "${res}", "1"]
+      - call: [check, "app: user", link.user, "ops"]
+      - call: [check, "app: list arrives", { call: [pump_until, link, scr, "list", 10000] }, "yes"]
+      - call: [check, "app: one machine", "${link.machines.len}", "1"]
+      - if: { condition: { eq: [link.machines.len, 0] }, then: [{ call: [link.drop] }, { return: [] }] }
+      - decl: [one, hypno.link.Machine, { at: [link.machines, 0] }]
+      - call: [check, "app: machine id", one.mid, machine]
+      - call: [check, "app: online with terminal", "${one.online}${one.terminal}", "11"]
+      - call: [link.open, machine, 60, 12, 120]
+      - call: [check, "app: terminal opened", { call: [pump_until, link, scr, "opened", 15000] }, "yes"]
+      - call: [check, "app: session id", "${{ gt: [link.sid.len, 0] }}", "true"]
+      - call: [link.type, "echo app-$((6*7))\\r"]
+      - call: [check, "app: output on the screen", { call: [pump_until, link, scr, "text:app-42", 15000] }, "yes"]
+      - call: [link.resize, 50, 10]
+      - call: [link.type, "stty size\\r"]
+      - call: [check, "app: resized", { call: [pump_until, link, scr, "text:10 50", 15000] }, "yes"]
+      - call: [link.hang_up]
+      - call: [check, "app: session ended", { call: [pump_until, link, scr, "ended", 15000] }, "yes"]
+      - call: [check, "app: no session left", link.sid, ""]
+      - call: [link.open, "m-unknown", 60, 12, 120]
+      - call: [check, "app: unknown machine", { call: [pump_until, link, scr, "ended", 10000] }, "yes"]
+      - call: [check, "app: offline reason", link.ended, "offline"]
+      - call: [link.drop]
+      - call: [check, "app: dropped", "${link.state}", "0"]
+
 - def:
     name: main
     static_off: ["str_cmp"]
@@ -356,6 +441,7 @@
       - call: [ws.send, conn2, "{\"t\":\"status\",\"machine\":\"${machine}\",\"rq\":\"q3\"}"]
       - call: [collect, conn2, "status", "", 10000]
       - call: [check, "lost operator ended its session", { call: [field, { call: [field, g_last, "agent"] }, "sessions"] }, "0"]
+      - call: [app_link, hport, ops, writer, machine]
       # HK-09: revoking.
       - print: ["revoke"]
       - call: [check, "ops cannot revoke", { call: [ask, "POST", "/api/v1/hypno/machines/${machine}/revoke", ops, ""] }, "403"]

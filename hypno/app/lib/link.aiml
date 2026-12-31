@@ -1,0 +1,313 @@
+# hypno.link — the operator app's connection to Kontor (doc/spec/hypno.md
+# HA-05, HK-05 to HK-08, HK-12): it logs in with a Kontor token, fetches
+# the machine list and carries one terminal session.  Native it speaks
+# over aiml's sockets, in the browser and the APK over the page's
+# WebSocket.  Frames are read with hypno.frame, not json (the web runtime
+# has none).
+
+- namespace: hypno.link
+
+- import: "vt.aiml"
+- import: "frame.aiml"
+
+- model:
+    name: Machine
+    fields:
+      - [mid, string]
+      - [name, string]
+      - [online, i32]
+      - [revoked, i32]
+      - [terminal, i32]
+      - [host, string]
+      - [osname, string]
+
+# `text` as a JSON string.
+- def:
+    name: quote
+    args: [[text, string]]
+    return: string
+    body:
+      - decl: [out, string, { call: [text.replace, "\\", "\\\\"] }]
+      - set: [out, { call: [out.replace, "\"", "\\\""] }]
+      - return: ["\"${out}\""]
+
+- class:
+    name: Link
+    members:
+      - [conn, ws_handle, null]
+      # 0 not connected, 1 logged in
+      - [state, i32, 0, { access: public }]
+      - [user, string, "", { access: public }]
+      # the last problem in words, for the screen
+      - [problem, string, "", { access: public }]
+      - [machines, list<hypno.link.Machine>, [], { access: public }]
+      # counts machine lists received
+      - [lists, i32, 0, { access: public }]
+      # the session: "" none; opened 1 once the agent started the shell
+      - [sid, string, "", { access: public }]
+      - [machine, string, "", { access: public }]
+      - [opened, i32, 0, { access: public }]
+      # the session's end, ms since 1970 as Kontor wrote it
+      - [until, string, "", { access: public }]
+      # why the last session ended ("" while one runs)
+      - [ended, string, "", { access: public }]
+      - [next_ref, i32, 1]
+      - [wait_ref, i32, 0]
+    methods:
+      # Connects to `server` ("host:port", "wss://host:port" or
+      # "ws://host:port") and logs in with `token`.  1 logged in, else 0
+      # and `problem` says why.
+      - def:
+          name: login
+          access: public
+          args: [[server, string], [token, string]]
+          return: i32
+          static_off: ["str_cmp"]
+          body:
+            - call: [<.drop]
+            - decl: [rest, string, { call: [server.trim] }]
+            - decl: [secure, i32, 1]
+            - if: { condition: { eq: [{ call: [rest.starts_with, "wss://"] }, 1] }, then: [{ set: [rest, { call: [rest.substr, 6] }] }] }
+            - if:
+                condition: { eq: [{ call: [rest.starts_with, "ws://"] }, 1] }
+                then:
+                  - set: [rest, { call: [rest.substr, 5] }]
+                  - set: [secure, 0]
+            - decl: [slash, i32, { call: [rest.index_of, "/"] }]
+            - if: { condition: { ge: [slash, 0] }, then: [{ set: [rest, { call: [rest.substr, 0, slash] }] }] }
+            - decl: [colon, i32, { call: [rest.index_of, ":"] }]
+            - if:
+                condition: { le: [colon, 0] }
+                then:
+                  - set: [<.problem, "Server als Host:Port, etwa kontor.example:8444"]
+                  - return: [0]
+            - decl: [host, string, { call: [rest.substr, 0, colon] }]
+            - decl: [port_text, string, { call: [rest.substr, { +: [colon, 1] }] }]
+            - decl: [port, i32, { call: [port_text.parse_i32] }]
+            - if:
+                condition: { or: [{ le: [port, 0] }, { gt: [port, 65535] }] }
+                then:
+                  - set: [<.problem, "Port fehlt oder ist falsch"]
+                  - return: [0]
+            - if:
+                condition: { eq: [secure, 1] }
+                then:
+                  - set: [<.conn, { call: [wss.connect, host, port, "/api/v1/hypno/operator"] }]
+                else:
+                  - set: [<.conn, { call: [ws.connect, host, port, "/api/v1/hypno/operator"] }]
+            - if:
+                condition: { eq: [<.conn, null] }
+                then:
+                  - set: [<.problem, "Keine Verbindung zu ${host}:${port}"]
+                  - return: [0]
+            - call: [ws.send, <.conn, "{\"t\":\"operator\",\"token\":${{ call: [hypno.link.quote, { call: [token.trim] }] }}}"]
+            - decl: [deadline, i64, { +: [{ call: [time.mono_ms] }, 10000] }]
+            # the connection is closed only after the loop: a received frame
+            # must not outlive it
+            - decl: [refused, string, ""]
+            - decl: [broken, i32, 0]
+            - while:
+                condition: { and: [{ eq: [<.state, 0] }, { eq: [refused.len, 0] }, { eq: [broken, 0] }, { lt: [{ call: [time.mono_ms] }, deadline] }] }
+                body:
+                  - decl: [got, i32, { call: [ws.poll, <.conn, 100] }]
+                  - if: { condition: { lt: [got, 0] }, then: [{ set: [broken, 1] }] }
+                  - if:
+                      condition: { gt: [got, 0] }
+                      then:
+                        - decl: [msg, string, { call: [ws.recv, <.conn] }]
+                        - decl: [kind, string, { call: [hypno.frame.field, msg, "t"] }]
+                        - if:
+                            condition: { eq: [kind, "welcome"] }
+                            then:
+                              - set: [<.user, { call: [hypno.frame.field, msg, "user"] }]
+                              - set: [<.state, 1]
+                        - if:
+                            condition: { eq: [kind, "reject"] }
+                            then:
+                              - set: [refused, { call: [hypno.frame.field, msg, "reason"] }]
+                              - if: { condition: { eq: [refused.len, 0] }, then: [{ set: [refused, "?"] }] }
+            - if:
+                condition: { gt: [refused.len, 0] }
+                then:
+                  - set: [<.problem, "Abgelehnt (${refused}): der Token braucht das Recht hypno"]
+                  - call: [<.drop]
+                  - return: [0]
+            - if:
+                condition: { eq: [broken, 1] }
+                then:
+                  - set: [<.problem, "Verbindung geschlossen"]
+                  - call: [<.drop]
+                  - return: [0]
+            - if:
+                condition: { eq: [<.state, 0] }
+                then:
+                  - set: [<.problem, "Keine Antwort von Kontor"]
+                  - call: [<.drop]
+                  - return: [0]
+            - set: [<.problem, ""]
+            - call: [<.refresh]
+            - return: [1]
+
+      # Closes the connection; the session ends with it.
+      - def:
+          name: drop
+          access: public
+          body:
+            - if: { condition: { neq: [<.conn, null] }, then: [{ call: [ws.close, <.conn] }] }
+            - set: [<.conn, null]
+            - set: [<.state, 0]
+            - if: { condition: { gt: [<.sid.len, 0] }, then: [{ set: [<.ended, "lost"] }] }
+            - set: [<.sid, ""]
+            - set: [<.opened, 0]
+            - set: [<.wait_ref, 0]
+
+      - def:
+          name: send
+          args: [[frame, string]]
+          body:
+            - if: { condition: { eq: [<.state, 0] }, then: [{ return }] }
+            - decl: [sent, i32, { call: [ws.send, <.conn, frame] }]
+            - if:
+                condition: { lt: [sent, 0] }
+                then:
+                  - set: [<.problem, "Verbindung verloren"]
+                  - call: [<.drop]
+
+      # Asks for the machine list again.
+      - def:
+          name: refresh
+          access: public
+          body:
+            - call: [<.send, "{\"t\":\"machines\"}"]
+
+      # Opens a terminal on `machine` of cols x rows for `ttl_s` seconds.
+      - def:
+          name: open
+          access: public
+          args: [[machine, string], [cols, i32], [rows, i32], [ttl_s, i32]]
+          body:
+            - set: [<.wait_ref, <.next_ref]
+            - set: [<.next_ref, { +: [<.next_ref, 1] }]
+            - set: [<.machine, machine]
+            - set: [<.sid, ""]
+            - set: [<.opened, 0]
+            - set: [<.ended, ""]
+            - call: [<.send, "{\"t\":\"term.open\",\"machine\":${{ call: [hypno.link.quote, machine] }},\"cols\":${cols},\"rows\":${rows},\"ttl_s\":${ttl_s},\"ref\":${<.wait_ref}}"]
+
+      # Types `escaped` (JSON-escaped text, hypno.keys) into the session.
+      - def:
+          name: type
+          access: public
+          args: [[escaped, string]]
+          body:
+            - if: { condition: { or: [{ eq: [<.sid.len, 0] }, { eq: [escaped.len, 0] }] }, then: [{ return }] }
+            - call: [<.send, "{\"t\":\"term.in\",\"sid\":\"${<.sid}\",\"text\":\"${escaped}\"}"]
+
+      - def:
+          name: resize
+          access: public
+          args: [[cols, i32], [rows, i32]]
+          body:
+            - if: { condition: { eq: [<.sid.len, 0] }, then: [{ return }] }
+            - call: [<.send, "{\"t\":\"term.resize\",\"sid\":\"${<.sid}\",\"cols\":${cols},\"rows\":${rows}}"]
+
+      # Ends the session from this side.
+      - def:
+          name: hang_up
+          access: public
+          body:
+            - if: { condition: { gt: [<.sid.len, 0] }, then: [{ call: [<.send, "{\"t\":\"term.close\",\"sid\":\"${<.sid}\"}"] }] }
+
+      - def:
+          name: take_machines
+          args: [[msg, string]]
+          static_off: ["str_cmp"]
+          body:
+            - call: [<.machines.clear]
+            - decl: [items, list<string>, { call: [hypno.frame.objects, msg, "list"] }]
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, items.len] }
+                body:
+                  - decl: [item, string, { at: [items, num] }]
+                  - decl: [one, hypno.link.Machine]
+                  - set: [one.mid, { call: [hypno.frame.field, item, "id"] }]
+                  - set: [one.name, { call: [hypno.frame.field, item, "name"] }]
+                  - set: [one.host, { call: [hypno.frame.field, item, "host"] }]
+                  - set: [one.osname, { call: [hypno.frame.field, item, "os"] }]
+                  - set: [one.online, 0]
+                  - set: [one.revoked, 0]
+                  - set: [one.terminal, 0]
+                  - if: { condition: { eq: [{ call: [hypno.frame.field, item, "online"] }, "true"] }, then: [{ set: [one.online, 1] }] }
+                  - if: { condition: { eq: [{ call: [hypno.frame.field, item, "revoked"] }, "true"] }, then: [{ set: [one.revoked, 1] }] }
+                  - if: { condition: { ge: [{ call: [item.index_of, "\"terminal\""] }, 0] }, then: [{ set: [one.terminal, 1] }] }
+                  - call: [<.machines.push, one]
+                  - set: [num, { +: [num, 1] }]
+            - set: [<.lists, { +: [<.lists, 1] }]
+
+      # One frame from Kontor; terminal output goes into `scr`.
+      - def:
+          name: on_frame
+          args: [[msg, string], [scr, ref<hypno.vt.Screen>]]
+          static_off: ["str_cmp"]
+          body:
+            - decl: [kind, string, { call: [hypno.frame.field, msg, "t"] }]
+            - if: { condition: { eq: [kind, "machines"] }, then: [{ call: [<.take_machines, msg] }, { return }] }
+            - decl: [sid, string, { call: [hypno.frame.field, msg, "sid"] }]
+            - if:
+                condition: { eq: [kind, "term.opening"] }
+                then:
+                  - if:
+                      condition: { eq: [{ call: [hypno.frame.field, msg, "ref"] }, "${<.wait_ref}"] }
+                      then:
+                        - set: [<.sid, sid]
+                        - set: [<.until, { call: [hypno.frame.field, msg, "until"] }]
+                  - { return }
+            - if:
+                condition: { and: [{ eq: [kind, "term.error"] }, { eq: [<.sid.len, 0] }, { eq: [{ call: [hypno.frame.field, msg, "ref"] }, "${<.wait_ref}"] }] }
+                then:
+                  - set: [<.ended, { call: [hypno.frame.field, msg, "reason"] }]
+                  - set: [<.wait_ref, 0]
+                  - { return }
+            - if: { condition: { or: [{ eq: [sid.len, 0] }, { neq: [sid, <.sid] }] }, then: [{ return }] }
+            - if: { condition: { eq: [kind, "term.opened"] }, then: [{ set: [<.opened, 1] }, { return }] }
+            - if:
+                condition: { eq: [kind, "term.out"] }
+                then:
+                  - call: [scr.feed, { call: [hypno.frame.unbase64, { call: [hypno.frame.field, msg, "d"] }] }]
+                  - call: [<.type, { call: [scr.take_reply] }]
+                  - { return }
+            - if:
+                condition: { or: [{ eq: [kind, "term.exit"] }, { eq: [kind, "term.error"] }] }
+                then:
+                  - decl: [why, string, { call: [hypno.frame.field, msg, "reason"] }]
+                  - if: { condition: { eq: [why.len, 0] }, then: [{ set: [why, "exit ${{ call: [hypno.frame.field, msg, \"code\"] }}"] }] }
+                  - set: [<.ended, why]
+                  - set: [<.sid, ""]
+                  - set: [<.opened, 0]
+
+      # Reads what has arrived, at most `most` frames, without waiting.
+      - def:
+          name: pump
+          access: public
+          args: [[scr, ref<hypno.vt.Screen>], [most, i32]]
+          body:
+            - decl: [count, i32, 0]
+            - decl: [lost, i32, 0]
+            - while:
+                condition: { and: [{ eq: [<.state, 1] }, { lt: [count, most] }] }
+                body:
+                  - decl: [got, i32, { call: [ws.poll, <.conn, 0] }]
+                  - if: { condition: { lt: [got, 0] }, then: [{ set: [lost, 1] }, { set: [count, most] }] }
+                  - if:
+                      condition: { gt: [got, 0] }
+                      then:
+                        - decl: [msg, string, { call: [ws.recv, <.conn] }]
+                        - call: [<.on_frame, msg, scr]
+                        - set: [count, { +: [count, 1] }]
+                  - if: { condition: { eq: [got, 0] }, then: [{ set: [count, most] }] }
+            - if:
+                condition: { eq: [lost, 1] }
+                then:
+                  - set: [<.problem, "Verbindung verloren"]
+                  - call: [<.drop]

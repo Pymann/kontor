@@ -1,0 +1,1052 @@
+# hypno.vt — the terminal screen of the operator app (doc/spec/hypno.md
+# stage 3, rules HA-01 to HA-06): a grid of cells that the bytes from the
+# remote shell are fed into.  It understands what bash, ls, less, top and
+# vim send under TERM=xterm-256color: UTF-8, control characters, cursor
+# movement, erasing, insert and delete, scroll regions, colours and the
+# alternate screen.  It draws nothing itself; the app reads chars and
+# looks.
+#
+# A look packs a cell's colours and flags into one number:
+#   fg + 512 * bg + 262144 * flags, fg/bg 0..255 or 256 (default),
+#   flags 1 bold, 2 reverse, 4 underline.
+
+- namespace: hypno.vt
+
+- def:
+    name: plain
+    return: i32
+    body:
+      - return: [{ +: [256, { "*": [512, 256] }] }]
+
+- def:
+    name: fg_of
+    args: [[look, i32]]
+    return: i32
+    body:
+      - return: [{ "%": [look, 512] }]
+
+- def:
+    name: bg_of
+    args: [[look, i32]]
+    return: i32
+    body:
+      - return: [{ "%": [{ /: [look, 512] }, 512] }]
+
+- def:
+    name: flags_of
+    args: [[look, i32]]
+    return: i32
+    body:
+      - return: [{ /: [look, 262144] }]
+
+- def:
+    name: pack
+    args: [[fore, i32], [back, i32], [flags, i32]]
+    return: i32
+    body:
+      - return: [{ +: [fore, { "*": [512, back] }, { "*": [262144, flags] }] }]
+
+# Whether bit `bit` (1, 2, 4) is set in `flags`.
+- def:
+    name: has_flag
+    args: [[flags, i32], [bit, i32]]
+    return: i32
+    body:
+      - if: { condition: { eq: [{ "%": [{ /: [flags, bit] }, 2] }, 1] }, then: [{ return: [1] }] }
+      - return: [0]
+
+# DEC special graphics (ESC ( 0) as plain characters.
+- def:
+    name: line_char
+    args: [[code, i32]]
+    return: i32
+    body:
+      - if: { condition: { or: [{ eq: [code, 113] }, { eq: [code, 111] }, { eq: [code, 112] }, { eq: [code, 114] }, { eq: [code, 115] }] }, then: [{ return: [45] }] }
+      - if: { condition: { eq: [code, 120] }, then: [{ return: [124] }] }
+      - if: { condition: { and: [{ ge: [code, 106] }, { le: [code, 110] }] }, then: [{ return: [43] }] }
+      - if: { condition: { and: [{ ge: [code, 116] }, { le: [code, 119] }] }, then: [{ return: [43] }] }
+      - if: { condition: { eq: [code, 97] }, then: [{ return: [35] }] }
+      - if: { condition: { eq: [code, 96] }, then: [{ return: [42] }] }
+      - if: { condition: { eq: [code, 126] }, then: [{ return: [46] }] }
+      - return: [code]
+
+# A code point the app's font can show (32..255); box drawing and blocks
+# become ASCII, everything else "?".
+- def:
+    name: shown
+    args: [[code, i32]]
+    return: i32
+    body:
+      - if: { condition: { and: [{ ge: [code, 32] }, { lt: [code, 127] }] }, then: [{ return: [code] }] }
+      - if: { condition: { and: [{ ge: [code, 160] }, { le: [code, 255] }] }, then: [{ return: [code] }] }
+      - if:
+          condition: { and: [{ ge: [code, 9472] }, { le: [code, 9599] }] }
+          then:
+            # U+2500..257F: horizontal, vertical, the rest corners and joins
+            - if: { condition: { or: [{ eq: [code, 9472] }, { eq: [code, 9473] }, { eq: [code, 9552] }, { eq: [code, 9548] }, { eq: [code, 9476] }] }, then: [{ return: [45] }] }
+            - if: { condition: { or: [{ eq: [code, 9474] }, { eq: [code, 9475] }, { eq: [code, 9553] }, { eq: [code, 9478] }, { eq: [code, 9550] }] }, then: [{ return: [124] }] }
+            - return: [43]
+      - if: { condition: { and: [{ ge: [code, 9600] }, { le: [code, 9631] }] }, then: [{ return: [35] }] }
+      - if: { condition: { or: [{ eq: [code, 8211] }, { eq: [code, 8212] }, { eq: [code, 8722] }] }, then: [{ return: [45] }] }
+      - if: { condition: { or: [{ eq: [code, 8216] }, { eq: [code, 8217] }] }, then: [{ return: [39] }] }
+      - if: { condition: { or: [{ eq: [code, 8220] }, { eq: [code, 8221] }] }, then: [{ return: [34] }] }
+      - if: { condition: { eq: [code, 8226] }, then: [{ return: [183] }] }
+      - if: { condition: { eq: [code, 8230] }, then: [{ return: [46] }] }
+      - if: { condition: { eq: [code, 8364] }, then: [{ return: [69] }] }
+      - return: [63]
+
+- class:
+    name: Screen
+    members:
+      - [cols, i32, 80, { access: public }]
+      - [rows, i32, 24, { access: public }]
+      - [chars, list<i32>, [], { access: public }]
+      - [looks, list<i32>, [], { access: public }]
+      - [curx, i32, 0, { access: public }]
+      - [cury, i32, 0, { access: public }]
+      - [cursor_on, i32, 1, { access: public }]
+      # DECCKM: arrows send ESC O x instead of ESC [ x
+      - [app_cursor, i32, 0, { access: public }]
+      - [title, string, "", { access: public }]
+      # what the terminal answers (cursor position, device attributes),
+      # JSON-escaped like everything the app types (HA-04)
+      - [reply, string, "", { access: public }]
+      # counts every change; the app redraws when it moved
+      - [version, i64, 0, { access: public }]
+      # scrolled-off lines, a ring of hist_cap rows of cols cells
+      - [hist_chars, list<i32>, []]
+      - [hist_looks, list<i32>, []]
+      - [hist_cap, i32, 1000, { access: public }]
+      - [hist_head, i32, 0]
+      - [hist_count, i32, 0, { access: public }]
+      - [look, i32, 0]
+      - [wrap_next, i32, 0]
+      - [top, i32, 0]
+      - [bottom, i32, 23]
+      - [saved_x, i32, 0]
+      - [saved_y, i32, 0]
+      - [saved_look, i32, 0]
+      - [on_alt, i32, 0, { access: public }]
+      - [main_chars, list<i32>, []]
+      - [main_looks, list<i32>, []]
+      - [graphics, i32, 0]
+      # parser: 0 text, 1 after ESC, 2 CSI, 3 OSC, 4 ESC inside OSC,
+      # 5 skip one byte (charset), 6 charset for G0
+      - [state, i32, 0]
+      - [params, list<i32>, []]
+      - [param_now, i32, -1]
+      - [private, i32, 0]
+      - [osc_text, list<i32>, []]
+      - [utf_need, i32, 0]
+      - [utf_code, i32, 0]
+      - [glyphs, list<string>, []]
+    methods:
+      # A blank screen of cols x rows; drops the history.
+      - def:
+          name: setup
+          access: public
+          args: [[cols, i32], [rows, i32]]
+          body:
+            - set: [<.cols, cols]
+            - set: [<.rows, rows]
+            - set: [<.look, { call: [hypno.vt.plain] }]
+            - call: [<.chars.clear]
+            - call: [<.looks.clear]
+            - decl: [cnt, i32, 0]
+            - while:
+                condition: { lt: [cnt, { "*": [cols, rows] }] }
+                body:
+                  - call: [<.chars.push, 32]
+                  - call: [<.looks.push, <.look]
+                  - set: [cnt, { +: [cnt, 1] }]
+            - set: [<.curx, 0]
+            - set: [<.cury, 0]
+            - set: [<.top, 0]
+            - set: [<.bottom, { -: [rows, 1] }]
+            - set: [<.wrap_next, 0]
+            - set: [<.on_alt, 0]
+            - set: [<.hist_head, 0]
+            - set: [<.hist_count, 0]
+            - call: [<.hist_chars.clear]
+            - call: [<.hist_looks.clear]
+            - set: [<.version, { +: [<.version, 1] }]
+
+      # A new size that keeps what fits: the top-left part stays, the
+      # cursor is clamped.  The history is dropped (its rows have the old
+      # width).
+      - def:
+          name: resize
+          access: public
+          args: [[cols, i32], [rows, i32]]
+          body:
+            - if: { condition: { and: [{ eq: [cols, <.cols] }, { eq: [rows, <.rows] }] }, then: [{ return }] }
+            # copies: a list assigned to another shares its storage
+            - decl: [old_chars, list<i32>, []]
+            - decl: [old_looks, list<i32>, []]
+            - decl: [pos, i32, 0]
+            - while:
+                condition: { lt: [pos, <.chars.len] }
+                body:
+                  - call: [old_chars.push, { at: [<.chars, pos] }]
+                  - call: [old_looks.push, { at: [<.looks, pos] }]
+                  - set: [pos, { +: [pos, 1] }]
+            - decl: [old_cols, i32, <.cols]
+            - decl: [old_rows, i32, <.rows]
+            - decl: [keep_x, i32, <.curx]
+            - decl: [keep_y, i32, <.cury]
+            - decl: [alt, i32, <.on_alt]
+            # keep the bottom of the old screen when it shrinks
+            - decl: [shift, i32, 0]
+            - if: { condition: { gt: [{ +: [keep_y, 1] }, rows] }, then: [{ set: [shift, { -: [{ +: [keep_y, 1] }, rows] }] }] }
+            - call: [<.setup, cols, rows]
+            - set: [<.on_alt, alt]
+            - decl: [row, i32, 0]
+            - while:
+                condition: { lt: [row, rows] }
+                body:
+                  - decl: [col, i32, 0]
+                  - decl: [src, i32, { +: [row, shift] }]
+                  - while:
+                      condition: { and: [{ lt: [col, cols] }, { lt: [col, old_cols] }, { lt: [src, old_rows] }] }
+                      body:
+                        - decl: [from, i32, { +: [{ "*": [src, old_cols] }, col] }]
+                        - decl: [dest, i32, { +: [{ "*": [row, cols] }, col] }]
+                        - idx: [<.chars, dest, { at: [old_chars, from] }]
+                        - idx: [<.looks, dest, { at: [old_looks, from] }]
+                        - set: [col, { +: [col, 1] }]
+                  - set: [row, { +: [row, 1] }]
+            - set: [<.curx, { call: [<.clamp, keep_x, 0, { -: [cols, 1] }] }]
+            - set: [<.cury, { call: [<.clamp, { -: [keep_y, shift] }, 0, { -: [rows, 1] }] }]
+
+      - def:
+          name: clamp
+          args: [[val, i32], [low, i32], [high, i32]]
+          return: i32
+          body:
+            - if: { condition: { lt: [val, low] }, then: [{ return: [low] }] }
+            - if: { condition: { gt: [val, high] }, then: [{ return: [high] }] }
+            - return: [val]
+
+      - def:
+          name: char_at
+          access: public
+          args: [[col, i32], [row, i32]]
+          return: i32
+          body:
+            - return: [{ at: [<.chars, { +: [{ "*": [row, <.cols] }, col] }] }]
+
+      - def:
+          name: look_at
+          access: public
+          args: [[col, i32], [row, i32]]
+          return: i32
+          body:
+            - return: [{ at: [<.looks, { +: [{ "*": [row, <.cols] }, col] }] }]
+
+      # Row `row` of the screen as text, trailing blanks cut (for tests and
+      # copying).
+      - def:
+          name: line
+          access: public
+          args: [[row, i32]]
+          return: string
+          body:
+            - decl: [out, string, ""]
+            - decl: [last, i32, -1]
+            - decl: [col, i32, 0]
+            - while:
+                condition: { lt: [col, <.cols] }
+                body:
+                  - if: { condition: { neq: [{ call: [<.char_at, col, row] }, 32] }, then: [{ set: [last, col] }] }
+                  - set: [col, { +: [col, 1] }]
+            - set: [col, 0]
+            - while:
+                condition: { le: [col, last] }
+                body:
+                  - decl: [one, string, { call: [<.glyph, { call: [<.char_at, col, row] }] }]
+                  - set: [out, "${out}${one}"]
+                  - set: [col, { +: [col, 1] }]
+            - return: [out]
+
+      # History row `back` (1 = the line that scrolled off last) as text.
+      - def:
+          name: history_line
+          access: public
+          args: [[back, i32]]
+          return: string
+          body:
+            - if: { condition: { or: [{ lt: [back, 1] }, { gt: [back, <.hist_count] }] }, then: [{ return: [""] }] }
+            - decl: [slot, i32, { call: [<.hist_slot, back] }]
+            - decl: [out, string, ""]
+            - decl: [last, i32, -1]
+            - decl: [col, i32, 0]
+            - while:
+                condition: { lt: [col, <.cols] }
+                body:
+                  - if: { condition: { neq: [{ at: [<.hist_chars, { +: [{ "*": [slot, <.cols] }, col] }] }, 32] }, then: [{ set: [last, col] }] }
+                  - set: [col, { +: [col, 1] }]
+            - set: [col, 0]
+            - while:
+                condition: { le: [col, last] }
+                body:
+                  - decl: [one, string, { call: [<.glyph, { at: [<.hist_chars, { +: [{ "*": [slot, <.cols] }, col] }] }] }]
+                  - set: [out, "${out}${one}"]
+                  - set: [col, { +: [col, 1] }]
+            - return: [out]
+
+      # Ring slot of history row `back`.
+      - def:
+          name: hist_slot
+          access: public
+          args: [[back, i32]]
+          return: i32
+          body:
+            - decl: [slot, i32, { -: [<.hist_head, back] }]
+            - if: { condition: { lt: [slot, 0] }, then: [{ set: [slot, { +: [slot, <.hist_cap] }] }] }
+            - return: [slot]
+
+      - def:
+          name: hist_char
+          access: public
+          args: [[back, i32], [col, i32]]
+          return: i32
+          body:
+            - return: [{ at: [<.hist_chars, { +: [{ "*": [{ call: [<.hist_slot, back] }, <.cols] }, col] }] }]
+
+      - def:
+          name: hist_look
+          access: public
+          args: [[back, i32], [col, i32]]
+          return: i32
+          body:
+            - return: [{ at: [<.hist_looks, { +: [{ "*": [{ call: [<.hist_slot, back] }, <.cols] }, col] }] }]
+
+      # Keeps screen row `row` in the history ring.
+      - def:
+          name: remember
+          args: [[row, i32]]
+          body:
+            - if: { condition: { le: [<.hist_cap, 0] }, then: [{ return }] }
+            - decl: [base, i32, { "*": [row, <.cols] }]
+            - decl: [col, i32, 0]
+            - if:
+                condition: { lt: [<.hist_chars.len, { "*": [<.hist_cap, <.cols] }] }
+                then:
+                  - while:
+                      condition: { lt: [col, <.cols] }
+                      body:
+                        - call: [<.hist_chars.push, { at: [<.chars, { +: [base, col] }] }]
+                        - call: [<.hist_looks.push, { at: [<.looks, { +: [base, col] }] }]
+                        - set: [col, { +: [col, 1] }]
+                else:
+                  - decl: [dest, i32, { "*": [<.hist_head, <.cols] }]
+                  - while:
+                      condition: { lt: [col, <.cols] }
+                      body:
+                        - idx: [<.hist_chars, { +: [dest, col] }, { at: [<.chars, { +: [base, col] }] }]
+                        - idx: [<.hist_looks, { +: [dest, col] }, { at: [<.looks, { +: [base, col] }] }]
+                        - set: [col, { +: [col, 1] }]
+            - set: [<.hist_head, { "%": [{ +: [<.hist_head, 1] }, <.hist_cap] }]
+            - if: { condition: { lt: [<.hist_count, <.hist_cap] }, then: [{ set: [<.hist_count, { +: [<.hist_count, 1] }] }] }
+
+      # Blanks cells [from, until) of the grid with the current background.
+      - def:
+          name: blank
+          args: [[from, i32], [until, i32]]
+          body:
+            - decl: [fill, i32, { call: [hypno.vt.pack, 256, { call: [hypno.vt.bg_of, <.look] }, 0] }]
+            - decl: [pos, i32, from]
+            - while:
+                condition: { lt: [pos, until] }
+                body:
+                  - idx: [<.chars, pos, 32]
+                  - idx: [<.looks, pos, fill]
+                  - set: [pos, { +: [pos, 1] }]
+
+      # Copies row `src` onto row `dest`.
+      - def:
+          name: copy_row
+          args: [[src, i32], [dest, i32]]
+          body:
+            - decl: [col, i32, 0]
+            - decl: [from, i32, { "*": [src, <.cols] }]
+            - decl: [into, i32, { "*": [dest, <.cols] }]
+            - while:
+                condition: { lt: [col, <.cols] }
+                body:
+                  - idx: [<.chars, { +: [into, col] }, { at: [<.chars, { +: [from, col] }] }]
+                  - idx: [<.looks, { +: [into, col] }, { at: [<.looks, { +: [from, col] }] }]
+                  - set: [col, { +: [col, 1] }]
+
+      # Scrolls rows [first, last] up by `count`; lines leaving the top of
+      # the main screen go to the history.
+      - def:
+          name: scroll_up
+          args: [[first, i32], [last, i32], [count, i32]]
+          body:
+            - decl: [times, i32, 0]
+            - while:
+                condition: { lt: [times, count] }
+                body:
+                  - if: { condition: { and: [{ eq: [first, 0] }, { eq: [<.on_alt, 0] }] }, then: [{ call: [<.remember, 0] }] }
+                  - decl: [row, i32, first]
+                  - while:
+                      condition: { lt: [row, last] }
+                      body:
+                        - call: [<.copy_row, { +: [row, 1] }, row]
+                        - set: [row, { +: [row, 1] }]
+                  - call: [<.blank, { "*": [last, <.cols] }, { "*": [{ +: [last, 1] }, <.cols] }]
+                  - set: [times, { +: [times, 1] }]
+
+      - def:
+          name: scroll_down
+          args: [[first, i32], [last, i32], [count, i32]]
+          body:
+            - decl: [times, i32, 0]
+            - while:
+                condition: { lt: [times, count] }
+                body:
+                  - decl: [row, i32, last]
+                  - while:
+                      condition: { gt: [row, first] }
+                      body:
+                        - call: [<.copy_row, { -: [row, 1] }, row]
+                        - set: [row, { -: [row, 1] }]
+                  - call: [<.blank, { "*": [first, <.cols] }, { "*": [{ +: [first, 1] }, <.cols] }]
+                  - set: [times, { +: [times, 1] }]
+
+      - def:
+          name: line_feed
+          body:
+            - set: [<.wrap_next, 0]
+            - if:
+                condition: { eq: [<.cury, <.bottom] }
+                then:
+                  - call: [<.scroll_up, <.top, <.bottom, 1]
+                else:
+                  - if: { condition: { lt: [<.cury, { -: [<.rows, 1] }] }, then: [{ set: [<.cury, { +: [<.cury, 1] }] }] }
+
+      - def:
+          name: reverse_feed
+          body:
+            - set: [<.wrap_next, 0]
+            - if:
+                condition: { eq: [<.cury, <.top] }
+                then:
+                  - call: [<.scroll_down, <.top, <.bottom, 1]
+                else:
+                  - if: { condition: { gt: [<.cury, 0] }, then: [{ set: [<.cury, { -: [<.cury, 1] }] }] }
+
+      # Writes one printable code point at the cursor.
+      - def:
+          name: put
+          args: [[code, i32]]
+          body:
+            - decl: [shown, i32, code]
+            - if: { condition: { and: [{ eq: [<.graphics, 1] }, { lt: [code, 128] }] }, then: [{ set: [shown, { call: [hypno.vt.line_char, code] }] }] }
+            - if:
+                condition: { eq: [<.wrap_next, 1] }
+                then:
+                  - set: [<.curx, 0]
+                  - call: [<.line_feed]
+            - decl: [pos, i32, { +: [{ "*": [<.cury, <.cols] }, <.curx] }]
+            - idx: [<.chars, pos, { call: [hypno.vt.shown, shown] }]
+            - idx: [<.looks, pos, <.look]
+            - if:
+                condition: { lt: [<.curx, { -: [<.cols, 1] }] }
+                then:
+                  - set: [<.curx, { +: [<.curx, 1] }]
+                else:
+                  - set: [<.wrap_next, 1]
+
+      # Parameter `num` of the current sequence, `dflt` when missing or 0.
+      - def:
+          name: arg
+          args: [[num, i32], [dflt, i32]]
+          return: i32
+          body:
+            - if: { condition: { ge: [num, <.params.len] }, then: [{ return: [dflt] }] }
+            - decl: [val, i32, { at: [<.params, num] }]
+            - if: { condition: { le: [val, 0] }, then: [{ return: [dflt] }] }
+            - return: [val]
+
+      # Parameter `num` as given (0 when missing).
+      - def:
+          name: raw_arg
+          args: [[num, i32]]
+          return: i32
+          body:
+            - if: { condition: { ge: [num, <.params.len] }, then: [{ return: [0] }] }
+            - decl: [val, i32, { at: [<.params, num] }]
+            - if: { condition: { lt: [val, 0] }, then: [{ return: [0] }] }
+            - return: [val]
+
+      - def:
+          name: move_to
+          args: [[col, i32], [row, i32]]
+          body:
+            - set: [<.curx, { call: [<.clamp, col, 0, { -: [<.cols, 1] }] }]
+            - set: [<.cury, { call: [<.clamp, row, 0, { -: [<.rows, 1] }] }]
+            - set: [<.wrap_next, 0]
+
+      - def:
+          name: save_cursor
+          body:
+            - set: [<.saved_x, <.curx]
+            - set: [<.saved_y, <.cury]
+            - set: [<.saved_look, <.look]
+
+      - def:
+          name: restore_cursor
+          body:
+            - call: [<.move_to, <.saved_x, <.saved_y]
+            - set: [<.look, <.saved_look]
+
+      # The alternate screen (CSI ? 1049 h/l): the main screen is kept and
+      # comes back unchanged.
+      - def:
+          name: alt_screen
+          args: [[enter, i32]]
+          body:
+            - if: { condition: { eq: [enter, <.on_alt] }, then: [{ return }] }
+            - if:
+                condition: { eq: [enter, 1] }
+                then:
+                  - call: [<.save_cursor]
+                  - call: [<.main_chars.clear]
+                  - call: [<.main_looks.clear]
+                  - decl: [cnt, i32, 0]
+                  - decl: [fill, i32, { call: [hypno.vt.plain] }]
+                  - while:
+                      condition: { lt: [cnt, <.chars.len] }
+                      body:
+                        - call: [<.main_chars.push, { at: [<.chars, cnt] }]
+                        - call: [<.main_looks.push, { at: [<.looks, cnt] }]
+                        - idx: [<.chars, cnt, 32]
+                        - idx: [<.looks, cnt, fill]
+                        - set: [cnt, { +: [cnt, 1] }]
+                  - set: [<.on_alt, 1]
+                else:
+                  - if:
+                      condition: { eq: [<.main_chars.len, <.chars.len] }
+                      then:
+                        - decl: [back, i32, 0]
+                        - while:
+                            condition: { lt: [back, <.chars.len] }
+                            body:
+                              - idx: [<.chars, back, { at: [<.main_chars, back] }]
+                              - idx: [<.looks, back, { at: [<.main_looks, back] }]
+                              - set: [back, { +: [back, 1] }]
+                  - call: [<.main_chars.clear]
+                  - call: [<.main_looks.clear]
+                  - set: [<.on_alt, 0]
+                  - call: [<.restore_cursor]
+
+      # The 256-colour index nearest to r, g, b (6x6x6 cube).
+      - def:
+          name: rgb_index
+          args: [[red, i32], [green, i32], [blue, i32]]
+          return: i32
+          body:
+            - decl: [rch, i32, { /: [{ +: [{ "*": [red, 5] }, 127] }, 255] }]
+            - decl: [gch, i32, { /: [{ +: [{ "*": [green, 5] }, 127] }, 255] }]
+            - decl: [bch, i32, { /: [{ +: [{ "*": [blue, 5] }, 127] }, 255] }]
+            - return: [{ +: [16, { "*": [36, rch] }, { "*": [6, gch] }, bch] }]
+
+      # Select graphic rendition (CSI ... m).
+      - def:
+          name: sgr
+          body:
+            - if:
+                condition: { eq: [<.params.len, 0] }
+                then:
+                  - set: [<.look, { call: [hypno.vt.plain] }]
+                  - { return }
+            - decl: [fore, i32, { call: [hypno.vt.fg_of, <.look] }]
+            - decl: [back, i32, { call: [hypno.vt.bg_of, <.look] }]
+            - decl: [flags, i32, { call: [hypno.vt.flags_of, <.look] }]
+            - decl: [bold, i32, { call: [hypno.vt.has_flag, flags, 1] }]
+            - decl: [rev, i32, { call: [hypno.vt.has_flag, flags, 2] }]
+            - decl: [under, i32, { call: [hypno.vt.has_flag, flags, 4] }]
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, <.params.len] }
+                body:
+                  - decl: [code, i32, { call: [<.raw_arg, num] }]
+                  - if:
+                      condition: { eq: [code, 0] }
+                      then:
+                        - set: [fore, 256]
+                        - set: [back, 256]
+                        - set: [bold, 0]
+                        - set: [rev, 0]
+                        - set: [under, 0]
+                  - if: { condition: { eq: [code, 1] }, then: [{ set: [bold, 1] }] }
+                  - if: { condition: { eq: [code, 4] }, then: [{ set: [under, 1] }] }
+                  - if: { condition: { eq: [code, 7] }, then: [{ set: [rev, 1] }] }
+                  - if: { condition: { eq: [code, 22] }, then: [{ set: [bold, 0] }] }
+                  - if: { condition: { eq: [code, 24] }, then: [{ set: [under, 0] }] }
+                  - if: { condition: { eq: [code, 27] }, then: [{ set: [rev, 0] }] }
+                  - if: { condition: { and: [{ ge: [code, 30] }, { le: [code, 37] }] }, then: [{ set: [fore, { -: [code, 30] }] }] }
+                  - if: { condition: { eq: [code, 39] }, then: [{ set: [fore, 256] }] }
+                  - if: { condition: { and: [{ ge: [code, 40] }, { le: [code, 47] }] }, then: [{ set: [back, { -: [code, 40] }] }] }
+                  - if: { condition: { eq: [code, 49] }, then: [{ set: [back, 256] }] }
+                  - if: { condition: { and: [{ ge: [code, 90] }, { le: [code, 97] }] }, then: [{ set: [fore, { -: [code, 82] }] }] }
+                  - if: { condition: { and: [{ ge: [code, 100] }, { le: [code, 107] }] }, then: [{ set: [back, { -: [code, 92] }] }] }
+                  - if:
+                      condition: { or: [{ eq: [code, 38] }, { eq: [code, 48] }] }
+                      then:
+                        - decl: [pick, i32, -1]
+                        - decl: [mode, i32, { call: [<.raw_arg, { +: [num, 1] }] }]
+                        - if:
+                            condition: { eq: [mode, 5] }
+                            then:
+                              - set: [pick, { "%": [{ call: [<.raw_arg, { +: [num, 2] }] }, 256] }]
+                              - set: [num, { +: [num, 2] }]
+                        - if:
+                            condition: { eq: [mode, 2] }
+                            then:
+                              - set: [pick, { call: [<.rgb_index, { call: [<.raw_arg, { +: [num, 2] }] }, { call: [<.raw_arg, { +: [num, 3] }] }, { call: [<.raw_arg, { +: [num, 4] }] }] }]
+                              - set: [num, { +: [num, 4] }]
+                        - if:
+                            condition: { ge: [pick, 0] }
+                            then:
+                              - if: { condition: { eq: [code, 38] }, then: [{ set: [fore, pick] }], else: [{ set: [back, pick] }] }
+                  - set: [num, { +: [num, 1] }]
+            - set: [<.look, { call: [hypno.vt.pack, fore, back, { +: [bold, { "*": [2, rev] }, { "*": [4, under] }] }] }]
+
+      # Private modes (CSI ? n h / l).
+      - def:
+          name: private_mode
+          args: [[turn_on, i32]]
+          body:
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, <.params.len] }
+                body:
+                  - decl: [mode, i32, { call: [<.raw_arg, num] }]
+                  - if: { condition: { eq: [mode, 1] }, then: [{ set: [<.app_cursor, turn_on] }] }
+                  - if: { condition: { eq: [mode, 25] }, then: [{ set: [<.cursor_on, turn_on] }] }
+                  - if: { condition: { or: [{ eq: [mode, 1049] }, { eq: [mode, 1047] }, { eq: [mode, 47] }] }, then: [{ call: [<.alt_screen, turn_on] }] }
+                  - if:
+                      condition: { eq: [mode, 1048] }
+                      then:
+                        - if: { condition: { eq: [turn_on, 1] }, then: [{ call: [<.save_cursor] }], else: [{ call: [<.restore_cursor] }] }
+                  - set: [num, { +: [num, 1] }]
+
+      # Erase in display (CSI n J).
+      - def:
+          name: erase_display
+          args: [[mode, i32]]
+          body:
+            - decl: [here, i32, { +: [{ "*": [<.cury, <.cols] }, <.curx] }]
+            - decl: [total, i32, { "*": [<.rows, <.cols] }]
+            - if: { condition: { eq: [mode, 0] }, then: [{ call: [<.blank, here, total] }] }
+            - if: { condition: { eq: [mode, 1] }, then: [{ call: [<.blank, 0, { +: [here, 1] }] }] }
+            - if: { condition: { or: [{ eq: [mode, 2] }, { eq: [mode, 3] }] }, then: [{ call: [<.blank, 0, total] }] }
+            - if:
+                condition: { eq: [mode, 3] }
+                then:
+                  - set: [<.hist_count, 0]
+                  - set: [<.hist_head, 0]
+                  - call: [<.hist_chars.clear]
+                  - call: [<.hist_looks.clear]
+
+      # Erase in line (CSI n K).
+      - def:
+          name: erase_line
+          args: [[mode, i32]]
+          body:
+            - decl: [start, i32, { "*": [<.cury, <.cols] }]
+            - decl: [here, i32, { +: [start, <.curx] }]
+            - if: { condition: { eq: [mode, 0] }, then: [{ call: [<.blank, here, { +: [start, <.cols] }] }] }
+            - if: { condition: { eq: [mode, 1] }, then: [{ call: [<.blank, start, { +: [here, 1] }] }] }
+            - if: { condition: { eq: [mode, 2] }, then: [{ call: [<.blank, start, { +: [start, <.cols] }] }] }
+
+      # Deletes `count` cells at the cursor, the rest of the line moves left.
+      - def:
+          name: delete_chars
+          args: [[count, i32]]
+          body:
+            - decl: [start, i32, { "*": [<.cury, <.cols] }]
+            - decl: [num, i32, { call: [<.clamp, count, 1, { -: [<.cols, <.curx] }] }]
+            - decl: [col, i32, <.curx]
+            - while:
+                condition: { lt: [{ +: [col, num] }, <.cols] }
+                body:
+                  - idx: [<.chars, { +: [start, col] }, { at: [<.chars, { +: [start, col, num] }] }]
+                  - idx: [<.looks, { +: [start, col] }, { at: [<.looks, { +: [start, col, num] }] }]
+                  - set: [col, { +: [col, 1] }]
+            - call: [<.blank, { +: [start, col] }, { +: [start, <.cols] }]
+
+      # Inserts `count` blanks at the cursor, the rest moves right.
+      - def:
+          name: insert_chars
+          args: [[count, i32]]
+          body:
+            - decl: [start, i32, { "*": [<.cury, <.cols] }]
+            - decl: [num, i32, { call: [<.clamp, count, 1, { -: [<.cols, <.curx] }] }]
+            - decl: [col, i32, { -: [<.cols, 1] }]
+            - while:
+                condition: { ge: [{ -: [col, num] }, <.curx] }
+                body:
+                  - idx: [<.chars, { +: [start, col] }, { at: [<.chars, { -: [{ +: [start, col] }, num] }] }]
+                  - idx: [<.looks, { +: [start, col] }, { at: [<.looks, { -: [{ +: [start, col] }, num] }] }]
+                  - set: [col, { -: [col, 1] }]
+            - call: [<.blank, { +: [start, <.curx] }, { +: [start, <.curx, num] }]
+
+      # Answers a device status report or attributes request.
+      - def:
+          name: report
+          args: [[final, i32]]
+          body:
+            - if:
+                condition: { and: [{ eq: [final, 110] }, { eq: [{ call: [<.raw_arg, 0] }, 6] }] }
+                then:
+                  - set: [<.reply, "${<.reply}\\u001b[${{ +: [<.cury, 1] }};${{ +: [<.curx, 1] }}R"]
+            - if:
+                condition: { and: [{ eq: [final, 110] }, { eq: [{ call: [<.raw_arg, 0] }, 5] }] }
+                then:
+                  - set: [<.reply, "${<.reply}\\u001b[0n"]
+            - if:
+                condition: { and: [{ eq: [final, 99] }, { eq: [<.private, 0] }] }
+                then:
+                  - set: [<.reply, "${<.reply}\\u001b[?62;22c"]
+
+      # The final byte of a CSI sequence.
+      - def:
+          name: csi
+          args: [[final, i32]]
+          body:
+            - if:
+                condition: { eq: [<.private, 1] }
+                then:
+                  - if: { condition: { eq: [final, 104] }, then: [{ call: [<.private_mode, 1] }] }
+                  - if: { condition: { eq: [final, 108] }, then: [{ call: [<.private_mode, 0] }] }
+                  - { return }
+            # private 2 is ">" or "=", only device attributes matter there
+            - if: { condition: { eq: [<.private, 2] }, then: [{ return }] }
+            - decl: [one, i32, { call: [<.arg, 0, 1] }]
+            # A B C D: up, down, forward, back
+            - if: { condition: { eq: [final, 65] }, then: [{ call: [<.move_to, <.curx, { call: [<.clamp, { -: [<.cury, one] }, { call: [<.upper_limit] }, <.rows] }] }] }
+            - if: { condition: { eq: [final, 66] }, then: [{ call: [<.move_to, <.curx, { call: [<.clamp, { +: [<.cury, one] }, 0, { call: [<.lower_limit] }] }] }] }
+            - if: { condition: { eq: [final, 67] }, then: [{ call: [<.move_to, { +: [<.curx, one] }, <.cury] }] }
+            - if: { condition: { eq: [final, 68] }, then: [{ call: [<.move_to, { -: [<.curx, one] }, <.cury] }] }
+            # E F: next / previous line
+            - if: { condition: { eq: [final, 69] }, then: [{ call: [<.move_to, 0, { +: [<.cury, one] }] }] }
+            - if: { condition: { eq: [final, 70] }, then: [{ call: [<.move_to, 0, { -: [<.cury, one] }] }] }
+            # G and `: column; d: row
+            - if: { condition: { or: [{ eq: [final, 71] }, { eq: [final, 96] }] }, then: [{ call: [<.move_to, { -: [one, 1] }, <.cury] }] }
+            - if: { condition: { eq: [final, 100] }, then: [{ call: [<.move_to, <.curx, { -: [one, 1] }] }] }
+            # H f: position
+            - if: { condition: { or: [{ eq: [final, 72] }, { eq: [final, 102] }] }, then: [{ call: [<.move_to, { -: [{ call: [<.arg, 1, 1] }, 1] }, { -: [one, 1] }] }] }
+            - if: { condition: { eq: [final, 74] }, then: [{ call: [<.erase_display, { call: [<.raw_arg, 0] }] }] }
+            - if: { condition: { eq: [final, 75] }, then: [{ call: [<.erase_line, { call: [<.raw_arg, 0] }] }] }
+            # L M: insert / delete lines inside the scroll region
+            - if:
+                condition: { and: [{ eq: [final, 76] }, { ge: [<.cury, <.top] }, { le: [<.cury, <.bottom] }] }
+                then:
+                  - call: [<.scroll_down, <.cury, <.bottom, { call: [<.clamp, one, 1, { +: [{ -: [<.bottom, <.cury] }, 1] }] }]
+                  - set: [<.curx, 0]
+            - if:
+                condition: { and: [{ eq: [final, 77] }, { ge: [<.cury, <.top] }, { le: [<.cury, <.bottom] }] }
+                then:
+                  - call: [<.scroll_up_keep, <.cury, <.bottom, { call: [<.clamp, one, 1, { +: [{ -: [<.bottom, <.cury] }, 1] }] }]
+                  - set: [<.curx, 0]
+            - if: { condition: { eq: [final, 80] }, then: [{ call: [<.delete_chars, one] }] }
+            - if: { condition: { eq: [final, 64] }, then: [{ call: [<.insert_chars, one] }] }
+            # X: erase characters
+            - if:
+                condition: { eq: [final, 88] }
+                then:
+                  - decl: [here, i32, { +: [{ "*": [<.cury, <.cols] }, <.curx] }]
+                  - call: [<.blank, here, { +: [here, { call: [<.clamp, one, 1, { -: [<.cols, <.curx] }] }] }]
+            # S T: scroll the region
+            - if: { condition: { eq: [final, 83] }, then: [{ call: [<.scroll_up_keep, <.top, <.bottom, one] }] }
+            - if: { condition: { eq: [final, 84] }, then: [{ call: [<.scroll_down, <.top, <.bottom, one] }] }
+            - if: { condition: { eq: [final, 109] }, then: [{ call: [<.sgr] }] }
+            # r: scroll region
+            - if:
+                condition: { eq: [final, 114] }
+                then:
+                  - decl: [first, i32, { -: [{ call: [<.arg, 0, 1] }, 1] }]
+                  - decl: [last, i32, { -: [{ call: [<.arg, 1, <.rows] }, 1] }]
+                  - if:
+                      condition: { and: [{ lt: [first, last] }, { lt: [last, <.rows] }] }
+                      then:
+                        - set: [<.top, first]
+                        - set: [<.bottom, last]
+                      else:
+                        - set: [<.top, 0]
+                        - set: [<.bottom, { -: [<.rows, 1] }]
+                  - call: [<.move_to, 0, 0]
+            - if: { condition: { eq: [final, 115] }, then: [{ call: [<.save_cursor] }] }
+            - if: { condition: { eq: [final, 117] }, then: [{ call: [<.restore_cursor] }] }
+            - if: { condition: { or: [{ eq: [final, 110] }, { eq: [final, 99] }] }, then: [{ call: [<.report, final] }] }
+
+      # Rows the cursor may move up to (the region's top when inside it).
+      - def:
+          name: upper_limit
+          return: i32
+          body:
+            - if: { condition: { ge: [<.cury, <.top] }, then: [{ return: [<.top] }] }
+            - return: [0]
+
+      - def:
+          name: lower_limit
+          return: i32
+          body:
+            - if: { condition: { le: [<.cury, <.bottom] }, then: [{ return: [<.bottom] }] }
+            - return: [{ -: [<.rows, 1] }]
+
+      # Like scroll_up, but nothing goes to the history (delete line).
+      - def:
+          name: scroll_up_keep
+          args: [[first, i32], [last, i32], [count, i32]]
+          body:
+            - decl: [alt, i32, <.on_alt]
+            - set: [<.on_alt, 1]
+            - call: [<.scroll_up, first, last, count]
+            - set: [<.on_alt, alt]
+
+      - def:
+          name: osc_done
+          body:
+            # "0;title" or "2;title"
+            - decl: [text, string, ""]
+            - decl: [num, i32, 0]
+            - decl: [kind, i32, 0]
+            - decl: [past, i32, 0]
+            - while:
+                condition: { lt: [num, <.osc_text.len] }
+                body:
+                  - decl: [code, i32, { at: [<.osc_text, num] }]
+                  - if:
+                      condition: { eq: [past, 1] }
+                      then:
+                        - decl: [one, string, { call: [<.glyph, { call: [hypno.vt.shown, code] }] }]
+                        - set: [text, "${text}${one}"]
+                      else:
+                        - if:
+                            condition: { eq: [code, 59] }
+                            then:
+                              - set: [past, 1]
+                            else:
+                              - set: [kind, { +: [{ "*": [kind, 10] }, { -: [code, 48] }] }]
+                  - set: [num, { +: [num, 1] }]
+            - if: { condition: { and: [{ eq: [past, 1] }, { or: [{ eq: [kind, 0] }, { eq: [kind, 2] }] }] }, then: [{ set: [<.title, text] }] }
+            - call: [<.osc_text.clear]
+            - set: [<.state, 0]
+
+      - def:
+          name: start_csi
+          body:
+            - call: [<.params.clear]
+            - set: [<.param_now, -1]
+            - set: [<.private, 0]
+            - set: [<.state, 2]
+
+      # One byte after ESC.
+      - def:
+          name: escape
+          args: [[byte, i32]]
+          body:
+            - set: [<.state, 0]
+            - if: { condition: { eq: [byte, 91] }, then: [{ call: [<.start_csi] }, { return }] }
+            - if: { condition: { eq: [byte, 93] }, then: [{ call: [<.osc_text.clear] }, { set: [<.state, 3] }, { return }] }
+            - if: { condition: { eq: [byte, 40] }, then: [{ set: [<.state, 6] }, { return }] }
+            - if: { condition: { or: [{ eq: [byte, 41] }, { eq: [byte, 42] }, { eq: [byte, 43] }, { eq: [byte, 35] }, { eq: [byte, 37] }] }, then: [{ set: [<.state, 5] }, { return }] }
+            - if: { condition: { eq: [byte, 55] }, then: [{ call: [<.save_cursor] }] }
+            - if: { condition: { eq: [byte, 56] }, then: [{ call: [<.restore_cursor] }] }
+            - if: { condition: { eq: [byte, 68] }, then: [{ call: [<.line_feed] }] }
+            - if: { condition: { eq: [byte, 69] }, then: [{ set: [<.curx, 0] }, { call: [<.line_feed] }] }
+            - if: { condition: { eq: [byte, 77] }, then: [{ call: [<.reverse_feed] }] }
+            - if:
+                condition: { eq: [byte, 99] }
+                then:
+                  - decl: [keep, i64, <.version]
+                  - call: [<.setup, <.cols, <.rows]
+                  - set: [<.version, { +: [keep, 1] }]
+                  - set: [<.graphics, 0]
+                  - set: [<.app_cursor, 0]
+                  - set: [<.cursor_on, 1]
+
+      # A control character (below 32, and DEL).
+      - def:
+          name: control
+          args: [[byte, i32]]
+          body:
+            - if: { condition: { eq: [byte, 13] }, then: [{ set: [<.curx, 0] }, { set: [<.wrap_next, 0] }, { return }] }
+            - if: { condition: { or: [{ eq: [byte, 10] }, { eq: [byte, 11] }, { eq: [byte, 12] }] }, then: [{ call: [<.line_feed] }, { return }] }
+            - if:
+                condition: { eq: [byte, 8] }
+                then:
+                  - if: { condition: { gt: [<.curx, 0] }, then: [{ set: [<.curx, { -: [<.curx, 1] }] }] }
+                  - set: [<.wrap_next, 0]
+                  - { return }
+            - if:
+                condition: { eq: [byte, 9] }
+                then:
+                  - call: [<.move_to, { "*": [{ +: [{ /: [<.curx, 8] }, 1] }, 8] }, <.cury]
+                  - { return }
+            - if: { condition: { eq: [byte, 27] }, then: [{ set: [<.state, 1] }, { return }] }
+            # SO / SI switch to G1 / G0; G1 is never graphics here
+            - if: { condition: { eq: [byte, 14] }, then: [{ set: [<.graphics, 0] }] }
+
+      # One byte in a CSI sequence.
+      - def:
+          name: csi_byte
+          args: [[byte, i32]]
+          body:
+            - if:
+                condition: { and: [{ ge: [byte, 48] }, { le: [byte, 57] }] }
+                then:
+                  - if: { condition: { lt: [<.param_now, 0] }, then: [{ set: [<.param_now, 0] }] }
+                  - if: { condition: { lt: [<.param_now, 100000] }, then: [{ set: [<.param_now, { +: [{ "*": [<.param_now, 10] }, { -: [byte, 48] }] }] }] }
+                  - { return }
+            - if:
+                condition: { or: [{ eq: [byte, 59] }, { eq: [byte, 58] }] }
+                then:
+                  - call: [<.params.push, <.param_now]
+                  - set: [<.param_now, -1]
+                  - { return }
+            - if: { condition: { eq: [byte, 63] }, then: [{ set: [<.private, 1] }, { return }] }
+            - if: { condition: { or: [{ eq: [byte, 62] }, { eq: [byte, 61] }, { eq: [byte, 60] }] }, then: [{ set: [<.private, 2] }, { return }] }
+            # intermediates (space, ! " ' $ ...) are skipped
+            - if: { condition: { and: [{ ge: [byte, 32] }, { le: [byte, 47] }] }, then: [{ return }] }
+            - if: { condition: { lt: [byte, 32] }, then: [{ call: [<.control, byte] }, { return }] }
+            - if: { condition: { ge: [<.param_now, 0] }, then: [{ call: [<.params.push, <.param_now] }] }
+            - set: [<.state, 0]
+            - if: { condition: { and: [{ ge: [byte, 64] }, { le: [byte, 126] }] }, then: [{ call: [<.csi, byte] }] }
+
+      # One byte from the remote side.
+      - def:
+          name: byte_in
+          args: [[byte, i32]]
+          body:
+            - if: { condition: { eq: [<.state, 2] }, then: [{ call: [<.csi_byte, byte] }, { return }] }
+            - if: { condition: { eq: [<.state, 1] }, then: [{ call: [<.escape, byte] }, { return }] }
+            - if:
+                condition: { eq: [<.state, 3] }
+                then:
+                  - if: { condition: { eq: [byte, 7] }, then: [{ call: [<.osc_done] }, { return }] }
+                  - if: { condition: { eq: [byte, 27] }, then: [{ set: [<.state, 4] }, { return }] }
+                  - if: { condition: { lt: [<.osc_text.len, 512] }, then: [{ call: [<.osc_text.push, byte] }] }
+                  - { return }
+            - if: { condition: { eq: [<.state, 4] }, then: [{ call: [<.osc_done] }, { return }] }
+            - if: { condition: { eq: [<.state, 5] }, then: [{ set: [<.state, 0] }, { return }] }
+            - if:
+                condition: { eq: [<.state, 6] }
+                then:
+                  - if: { condition: { eq: [byte, 48] }, then: [{ set: [<.graphics, 1] }], else: [{ set: [<.graphics, 0] }] }
+                  - set: [<.state, 0]
+                  - { return }
+            # text: UTF-8
+            - if:
+                condition: { gt: [<.utf_need, 0] }
+                then:
+                  - if:
+                      condition: { eq: [{ /: [byte, 64] }, 2] }
+                      then:
+                        - set: [<.utf_code, { +: [{ "*": [<.utf_code, 64] }, { "%": [byte, 64] }] }]
+                        - set: [<.utf_need, { -: [<.utf_need, 1] }]
+                        - if: { condition: { eq: [<.utf_need, 0] }, then: [{ call: [<.put, <.utf_code] }] }
+                        - { return }
+                  # a broken sequence: show it and read this byte afresh
+                  - set: [<.utf_need, 0]
+                  - call: [<.put, 63]
+            - if: { condition: { or: [{ lt: [byte, 32] }, { eq: [byte, 127] }] }, then: [{ call: [<.control, byte] }, { return }] }
+            - if: { condition: { lt: [byte, 128] }, then: [{ call: [<.put, byte] }, { return }] }
+            - if: { condition: { ge: [byte, 248] }, then: [{ call: [<.put, 63] }, { return }] }
+            - if: { condition: { ge: [byte, 240] }, then: [{ set: [<.utf_need, 3] }, { set: [<.utf_code, { "%": [byte, 8] }] }, { return }] }
+            - if: { condition: { ge: [byte, 224] }, then: [{ set: [<.utf_need, 2] }, { set: [<.utf_code, { "%": [byte, 16] }] }, { return }] }
+            - if: { condition: { ge: [byte, 192] }, then: [{ set: [<.utf_need, 1] }, { set: [<.utf_code, { "%": [byte, 32] }] }, { return }] }
+            - call: [<.put, 63]
+
+      # One code point 32..255 as a UTF-8 string (other codes "?"), cut
+      # from two literal tables: the web runtime has no byte functions.
+      - def:
+          name: glyph
+          access: public
+          args: [[code, i32]]
+          return: string
+          body:
+            - if:
+                condition: { eq: [<.glyphs.len, 0] }
+                then:
+                  - decl: [low, string, " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"]
+                  - decl: [high, string, " ¡¢£¤¥¦§¨©ª«¬­®¯°±²³´µ¶·¸¹º»¼½¾¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿ"]
+                  - decl: [num, i32, 0]
+                  - while:
+                      condition: { lt: [num, 256] }
+                      body:
+                        - decl: [one, string, "?"]
+                        - if: { condition: { and: [{ ge: [num, 32] }, { lt: [num, 127] }] }, then: [{ set: [one, { call: [low.substr, { -: [num, 32] }, 1] }] }] }
+                        - if: { condition: { ge: [num, 160] }, then: [{ set: [one, { call: [high.substr, { "*": [{ -: [num, 160] }, 2] }, 2] }] }] }
+                        - call: [<.glyphs.push, one]
+                        - set: [num, { +: [num, 1] }]
+            - if: { condition: { or: [{ lt: [code, 0] }, { gt: [code, 255] }] }, then: [{ return: ["?"] }] }
+            - return: [{ at: [<.glyphs, code] }]
+
+      # Feeds bytes (a decoded term.out, values 0..255).
+      - def:
+          name: feed
+          access: public
+          args: [[codes, list<i32>]]
+          body:
+            - decl: [num, i32, 0]
+            - decl: [size, i32, codes.len]
+            - while:
+                condition: { lt: [num, size] }
+                body:
+                  - call: [<.byte_in, { at: [codes, num] }]
+                  - set: [num, { +: [num, 1] }]
+            - set: [<.version, { +: [<.version, 1] }]
+
+      # Takes what the terminal wants to answer.
+      - def:
+          name: take_reply
+          access: public
+          return: string
+          body:
+            - decl: [out, string, <.reply]
+            - set: [<.reply, ""]
+            - return: [out]
+
+# RGBA of colour index `idx` (0..255), xterm's palette.
+- def:
+    name: rgba
+    args: [[idx, i32]]
+    return: i32
+    body:
+      - decl: [rgb, i64, 0]
+      - if:
+          condition: { lt: [idx, 16] }
+          then:
+            - set: [rgb, { call: [hypno.vt.base_rgb, idx] }]
+          else:
+            - if:
+                condition: { lt: [idx, 232] }
+                then:
+                  - decl: [cube, i32, { -: [idx, 16] }]
+                  - decl: [steps, list<i32>, [0, 95, 135, 175, 215, 255]]
+                  - decl: [red, i32, { at: [steps, { /: [cube, 36] }] }]
+                  - decl: [green, i32, { at: [steps, { "%": [{ /: [cube, 6] }, 6] }] }]
+                  - decl: [blue, i32, { at: [steps, { "%": [cube, 6] }] }]
+                  - set: [rgb, { +: [{ "*": [red, 65536] }, { "*": [green, 256] }, blue] }]
+                else:
+                  - decl: [grey, i32, { +: [8, { "*": [10, { -: [idx, 232] }] }] }]
+                  - set: [rgb, { +: [{ "*": [grey, 65536] }, { "*": [grey, 256] }, grey] }]
+      # 0xRRGGBBAA as an i32: above 2^31 it is negative
+      - decl: [full, i64, { +: [{ "*": [rgb, 256] }, 255] }]
+      - if: { condition: { ge: [full, 2147483648] }, then: [{ set: [full, { -: [full, 4294967296] }] }] }
+      - decl: [out, i32, full]
+      - return: [out]
+
+- def:
+    name: base_rgb
+    args: [[idx, i32]]
+    return: i32
+    body:
+      - decl: [table, list<i32>, [1973790, 13434880, 52480, 13487360, 2003199, 13435085, 52685, 15066597, 8355711, 16729156, 65280, 16776960, 6053119, 16711935, 65535, 16777215]]
+      - return: [{ at: [table, idx] }]

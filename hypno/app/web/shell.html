@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>Hypno</title>
+  <style>
+    html, body { margin: 0; padding: 0; background: #0e1014; overflow: hidden; height: 100%; }
+    canvas#canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+  </style>
+</head>
+<body>
+  <canvas id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
+  <script>
+    // Canvas 1:1 to the CSS size, like the_unknown.
+    (function () {
+      var c = document.getElementById('canvas');
+      function fit() { c.width = window.innerWidth; c.height = window.innerHeight; }
+      fit(); window.addEventListener('resize', fit);
+    })();
+    // Keyboard (doc/spec/hypno.md HA-07).  The app says in localStorage
+    // "hypno.kbd" whether it wants typing ("1") or not ("0"); this page
+    // keeps a hidden input focused accordingly, which raises the phone's
+    // keyboard, and hands what is typed to the runtime.  In the Android app
+    // window.AndroidKeyboard shows and hides it and reads the clipboard.
+    (function () {
+      var app = window.AndroidKeyboard || null;
+      var el = document.createElement('input');
+      el.id = 'hypno_kbd';
+      ['autocomplete', 'autocorrect', 'autocapitalize'].forEach(function (a) { el.setAttribute(a, 'off'); });
+      el.setAttribute('spellcheck', 'false');
+      el.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;border:0;padding:0;' +
+                         'margin:0;z-index:-1;font-size:16px;caret-color:transparent;pointer-events:none;';
+      document.body.appendChild(el);
+      var ZWSP = String.fromCharCode(0x200b);
+      function reset() { el.value = ZWSP; try { el.setSelectionRange(1, 1); } catch (e) {} }
+      function call(name, text) { if (Module.cwrap) Module.cwrap(name, null, ['string'])(text); }
+      var composing = false, hwkey = false;
+      // A real key is queued by the runtime's own keydown handler already.
+      el.addEventListener('keydown', function (e) {
+        hwkey = (e.key && e.key !== 'Unidentified' && e.key !== 'Process' && !e.isComposing);
+      });
+      el.addEventListener('keyup', function () { hwkey = false; });
+      el.addEventListener('compositionstart', function () { composing = true; });
+      el.addEventListener('compositionend', function (e) {
+        composing = false;
+        if (e.data) call('aiml_input_web_text', e.data);
+        reset();
+      });
+      el.addEventListener('beforeinput', function (e) {
+        if (composing) return;
+        var t = e.inputType;
+        e.preventDefault();
+        var ctrl = (t === 'insertLineBreak' || t === 'insertParagraph' ||
+                    t === 'deleteContentBackward' || t === 'deleteContentForward');
+        if (ctrl && hwkey) { reset(); return; }
+        if (t === 'insertText' || t === 'insertFromPaste' || t === 'insertReplacementText') {
+          if (e.data && !hwkey) call('aiml_input_web_text', e.data);
+        } else if (t === 'insertLineBreak' || t === 'insertParagraph') {
+          call('aiml_input_web_key', 'Enter');
+        } else if (t === 'deleteContentBackward') {
+          call('aiml_input_web_key', 'Backspace');
+        } else if (t === 'deleteContentForward') {
+          call('aiml_input_web_key', 'Delete');
+        }
+        reset();
+      });
+      el.addEventListener('paste', function (e) {
+        var text = (e.clipboardData && e.clipboardData.getData('text')) || '';
+        if (text) call('aiml_input_web_text', text);
+        e.preventDefault();
+      });
+      function wanted() { try { return localStorage.getItem('hypno.kbd') === '1'; } catch (e) { return false; } }
+      var shown = false;
+      function apply() {
+        var want = wanted();
+        if (want && document.activeElement !== el) {
+          reset();
+          try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); }
+        }
+        if (!want && document.activeElement === el) el.blur();
+        if (app && want !== shown) { if (want) app.show(); else app.hide(); }
+        shown = want;
+      }
+      try { localStorage.setItem('hypno.kbd', '0'); } catch (e) {}
+      setInterval(apply, 250);
+      // After a tap the app has decided by the next frames.
+      window.addEventListener('touchend', function () { setTimeout(apply, 120); }, { capture: true, passive: true });
+      window.addEventListener('mouseup', function () { setTimeout(apply, 120); }, true);
+      // Long press: paste the Android clipboard (the token).
+      if (app) {
+        var timer = null;
+        function cancel() { if (timer) { clearTimeout(timer); timer = null; } }
+        window.addEventListener('touchstart', function () {
+          cancel();
+          timer = setTimeout(function () {
+            timer = null;
+            if (!wanted()) return;
+            var text = app.clipboard();
+            if (text) { call('aiml_input_web_text', text); if (navigator.vibrate) navigator.vibrate(30); }
+          }, 700);
+        }, { capture: true, passive: true });
+        window.addEventListener('touchmove', cancel, { capture: true, passive: true });
+        window.addEventListener('touchend', cancel, { capture: true, passive: true });
+        window.addEventListener('touchcancel', cancel, { capture: true, passive: true });
+      }
+    })();
+    var Module = { canvas: document.getElementById('canvas'),
+                   print: function (t) { console.log(t); },
+                   printErr: function (t) { console.warn(t); } };
+  </script>
+  {{{ SCRIPT }}}
+</body>
+</html>

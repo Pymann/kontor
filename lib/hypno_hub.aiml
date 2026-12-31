@@ -533,7 +533,12 @@
             - if:
                 condition: { eq: [kind, "term.in"] }
                 then:
-                  - call: [<.send_at, aidx, "{\"t\":\"term.in\",\"sid\":${sidq},\"d\":${{ call: [kontor.text.json_str, { call: [kontor.hypno.jtext, root, \"d\"] }] }}}"]
+                  # HK-12: an operator may send text instead of base64 (the
+                  # web app has no byte functions); the agent always gets d
+                  - decl: [data, string, { call: [kontor.hypno.jtext, root, "d"] }]
+                  - decl: [typed, string, { call: [kontor.hypno.jtext, root, "text"] }]
+                  - if: { condition: { and: [{ eq: [data.len, 0] }, { gt: [typed.len, 0] }] }, then: [{ set: [data, { call: [base64.encode, typed] }] }] }
+                  - call: [<.send_at, aidx, "{\"t\":\"term.in\",\"sid\":${sidq},\"d\":${{ call: [kontor.text.json_str, data] }}}"]
             - if:
                 condition: { eq: [kind, "term.resize"] }
                 then:

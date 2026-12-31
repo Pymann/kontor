@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 7 (ohne adaptive Symbole): Grund und Prompt uebereinander. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/ic_launcher_grund"/>
+    <item android:drawable="@drawable/ic_launcher_front"/>
+</layer-list>

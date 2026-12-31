@@ -1,0 +1,45 @@
+# Checks the output of apksigner and aapt2 for the Hypno APK.  A new APK
+# installs over the old one only if the key and the applicationId stay the
+# same and the versionCode rises.
+
+- class:
+    name: HypnoApkCheck
+    members:
+      - [code, i64, 0, { access: public }]
+    methods:
+      # Text between `before` and the next single quote.
+      - def:
+          name: field
+          access: public
+          return: string
+          args: [[content, string], [before, string]]
+          body:
+            - decl: [parts, list<string>, { call: [content.split, before] }]
+            - if: [{ lt: [parts.len, 2] }, true]
+              then:
+                - return: ""
+            - decl: [rest, string, { at: [parts, 1] }]
+            - decl: [ends, list<string>, { call: [rest.split, "'"] }]
+            - return: { at: [ends, 0] }
+
+      # "" when all is well, else the reason.  Sets `code`.
+      - def:
+          name: problem
+          access: public
+          return: string
+          args: [[certs, string], [badging, string]]
+          body:
+            # <venv>/hypno-apk/hypno.keystore, alias hypno
+            - if: [{ not: { call: [certs.contains, "SHA-256 digest: 0a08d01b9829cb7550e101d2b27781149878511ed917aa2e1e382722a3c242d5"] } }, true]
+              then:
+                - return: "APK not signed, or signed with another key"
+            - if: [{ not: { call: [badging.contains, "package: name='de.kontor.hypno'"] } }, true]
+              then:
+                - return: "applicationId is not de.kontor.hypno"
+            - decl: [digits, string, { call: [<.field, badging, "versionCode='"] }]
+            - decl: [num, i64, "${digits}"]
+            - set: [<.code, num]
+            - if: [{ lt: [<.code, 1000] }, true]
+              then:
+                - return: "versionCode ${<.code} below 1000"
+            - return: ""

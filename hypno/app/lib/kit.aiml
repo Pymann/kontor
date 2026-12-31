@@ -1,0 +1,140 @@
+# hypno.kit — the few controls the operator app draws itself (doc/spec/
+# hypno.md HA-06): buttons and text fields at positions the app computes,
+# with ui.draw_*.  A button fires on release inside the rect it was
+# pressed in, so a swipe over the screen presses nothing.
+
+- namespace: hypno.kit
+
+- class:
+    name: Pointer
+    members:
+      - [pos_x, f32, 0.0, { access: public }]
+      - [pos_y, f32, 0.0, { access: public }]
+      - [down, i32, 0, { access: public }]
+      - [pressed, i32, 0, { access: public }]
+      - [released, i32, 0, { access: public }]
+      - [press_x, f32, 0.0, { access: public }]
+      - [press_y, f32, 0.0, { access: public }]
+      # the pointer moved this far since the press (drags do not click)
+      - [moved, f32, 0.0, { access: public }]
+    methods:
+      # Reads the mouse or touch for this frame.
+      - def:
+          name: read
+          access: public
+          body:
+            - set: [<.pos_x, { call: [input.mouse_pos_x] }]
+            - set: [<.pos_y, { call: [input.mouse_pos_y] }]
+            - set: [<.pressed, 0]
+            - set: [<.released, 0]
+            - if: { condition: { call: [input.mouse_pressed, 0] }, then: [{ set: [<.pressed, 1] }] }
+            - if: { condition: { call: [input.mouse_released, 0] }, then: [{ set: [<.released, 1] }] }
+            - if:
+                condition: { eq: [<.pressed, 1] }
+                then:
+                  - set: [<.press_x, <.pos_x]
+                  - set: [<.press_y, <.pos_y]
+                  - set: [<.moved, 0.0]
+                  - set: [<.down, 1]
+            - if:
+                condition: { eq: [<.down, 1] }
+                then:
+                  - decl: [dist_x, f32, { -: [<.pos_x, <.press_x] }]
+                  - decl: [dist_y, f32, { -: [<.pos_y, <.press_y] }]
+                  - if: { condition: { lt: [dist_x, 0.0] }, then: [{ set: [dist_x, { -: [0.0, dist_x] }] }] }
+                  - if: { condition: { lt: [dist_y, 0.0] }, then: [{ set: [dist_y, { -: [0.0, dist_y] }] }] }
+                  - if: { condition: { gt: [{ +: [dist_x, dist_y] }, <.moved] }, then: [{ set: [<.moved, { +: [dist_x, dist_y] }] }] }
+            - if: { condition: { eq: [<.released, 1] }, then: [{ set: [<.down, 0] }] }
+
+      - def:
+          name: inside
+          access: public
+          args: [[rect, vec4], [at_x, f32], [at_y, f32]]
+          return: i32
+          body:
+            - if:
+                condition: { and: [{ ge: [at_x, rect.x] }, { ge: [at_y, rect.y] }, { lt: [at_x, { +: [rect.x, rect.z] }] }, { lt: [at_y, { +: [rect.y, rect.w] }] }] }
+                then:
+                  - return: [1]
+            - return: [0]
+
+      # 1 when a tap on `rect` ended this frame.
+      - def:
+          name: tapped
+          access: public
+          args: [[rect, vec4]]
+          return: i32
+          body:
+            - if: { condition: { eq: [<.released, 0] }, then: [{ return: [0] }] }
+            - if: { condition: { gt: [<.moved, 24.0] }, then: [{ return: [0] }] }
+            - if: { condition: { eq: [{ call: [<.inside, rect, <.press_x, <.press_y] }, 0] }, then: [{ return: [0] }] }
+            - return: [{ call: [<.inside, rect, <.pos_x, <.pos_y] }]
+
+      # 1 while `rect` is held.
+      - def:
+          name: holding
+          access: public
+          args: [[rect, vec4]]
+          return: i32
+          body:
+            - if: { condition: { eq: [<.down, 0] }, then: [{ return: [0] }] }
+            - return: [{ call: [<.inside, rect, <.press_x, <.press_y] }]
+
+# A button: a box with its label centred; 1 when tapped.  `lit` draws it
+# highlighted (a toggle that is on).
+- def:
+    name: button
+    args: [[pnt, ref<hypno.kit.Pointer>], [rect, vec4], [label, string], [lit, i32]]
+    return: i32
+    body:
+      - decl: [fill, i32, 0x2a2f3aff]
+      - if: { condition: { eq: [lit, 1] }, then: [{ set: [fill, 0x3d6fb4ff] }] }
+      - if: { condition: { eq: [{ call: [pnt.holding, rect] }, 1] }, then: [{ set: [fill, 0x4a5568ff] }] }
+      - call: [ui.draw_rect, rect.x, rect.y, rect.z, rect.w, fill]
+      - decl: [wide, f32, { call: [ui.measure_text, label] }]
+      - decl: [high, f32, { call: [ui.text_height] }]
+      - call: [ui.draw_text, { +: [rect.x, { /: [{ -: [rect.z, wide] }, 2.0] }] }, { +: [rect.y, { /: [{ -: [rect.w, high] }, 2.0] }] }, label, 0xe8e8e8ff]
+      - return: [{ call: [pnt.tapped, rect] }]
+
+# A text field showing `text` (as dots when `secret`), framed brighter
+# when it has the focus.
+- def:
+    name: field
+    args: [[rect, vec4], [text, string], [secret, i32], [focus, i32]]
+    body:
+      - decl: [frame, i32, 0x555b66ff]
+      - if: { condition: { eq: [focus, 1] }, then: [{ set: [frame, 0x6fa8ffff] }] }
+      - call: [ui.draw_rect, rect.x, rect.y, rect.z, rect.w, frame]
+      - call: [ui.draw_rect, { +: [rect.x, 2.0] }, { +: [rect.y, 2.0] }, { -: [rect.z, 4.0] }, { -: [rect.w, 4.0] }, 0x15171cff]
+      - decl: [shown, string, text]
+      - if:
+          condition: { eq: [secret, 1] }
+          then:
+            - set: [shown, ""]
+            - decl: [num, i32, 0]
+            - while:
+                condition: { and: [{ lt: [num, text.len] }, { lt: [num, 40] }] }
+                body:
+                  - set: [shown, "${shown}*"]
+                  - set: [num, { +: [num, 1] }]
+      # the end of the text stays in view
+      - decl: [room, f32, { -: [rect.z, 20.0] }]
+      - while:
+          condition: { and: [{ gt: [shown.len, 1] }, { gt: [{ call: [ui.measure_text, shown] }, room] }] }
+          body:
+            - set: [shown, { call: [shown.substr, 1] }]
+      - if: { condition: { eq: [focus, 1] }, then: [{ set: [shown, "${shown}_"] }] }
+      - decl: [high, f32, { call: [ui.text_height] }]
+      - call: [ui.draw_text, { +: [rect.x, 10.0] }, { +: [rect.y, { /: [{ -: [rect.w, high] }, 2.0] }] }, shown, 0xf0f0f0ff]
+
+- def:
+    name: rect
+    args: [[left, f32], [top, f32], [wide, f32], [high, f32]]
+    return: vec4
+    body:
+      - decl: [out, vec4]
+      - set: [out.x, left]
+      - set: [out.y, top]
+      - set: [out.z, wide]
+      - set: [out.w, high]
+      - return: [out]

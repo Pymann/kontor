@@ -23,4 +23,5 @@ AIML_BIN="$AIML_BIN" tests/license.sh || FAILS=$((FAILS + 1))
 AIML_BIN="$AIML_BIN" tests/permissions.sh || FAILS=$((FAILS + 1))
 AIML_BIN="$AIML_BIN" "$AIML_BIN" tests/hypno_agent.aiml || FAILS=$((FAILS + 1))
 AIML_BIN="$AIML_BIN" "$AIML_BIN" tests/hypno_kontor.aiml || FAILS=$((FAILS + 1))
+"$AIML_BIN" tests/hypno_vt.aiml || FAILS=$((FAILS + 1))
 exit $FAILS

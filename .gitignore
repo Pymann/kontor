@@ -12,3 +12,4 @@ tls/
 logs/
 /hypno/hypnod
 /hypno/out/
+/hypno/app/out/

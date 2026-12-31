@@ -1,0 +1,66 @@
+{
+    "$schema": "exodus.project.config-1.0",
+    "name": "hypno_web",
+    "version": "0.1.0",
+    "git_packages": [
+        {
+            "name": "emsdk",
+            "repo": "https://github.com/emscripten-core/emsdk.git",
+            "ref": "main",
+            "setup_commands": [
+                [
+                    "./emsdk",
+                    "install",
+                    "6.0.12"
+                ],
+                [
+                    "./emsdk",
+                    "activate",
+                    "6.0.12"
+                ]
+            ],
+            "digest": "35ff8a6d150541276abbc6bae512ca90bcfbe220"
+        }
+    ],
+    "output_type": "wasm",
+    "sources": [
+        "hypno_app.aiml"
+    ],
+    "compiler": {
+        "name": "$AIML"
+    },
+    "linker": {
+        "name": "__exodus_cache/git/emsdk/current/upstream/emscripten/em++",
+        "flags": [
+            "-O2",
+            "-lwebsocket.js",
+            "-fexceptions",
+            "-sEXPORTED_RUNTIME_METHODS=['UTF8ToString','ccall','cwrap','Asyncify']",
+            "-sASYNCIFY=1",
+            "-sASYNCIFY_STACK_SIZE=131072",
+            "-sSTACK_SIZE=8388608",
+            "-sALLOW_MEMORY_GROWTH=1",
+            "-sMAX_WEBGL_VERSION=2",
+            "-sMIN_WEBGL_VERSION=2",
+            "-sFULL_ES3=1",
+            "-sASSERTIONS=1",
+            "--shell-file=web/shell.html"
+        ],
+        "library_paths": [
+            "$AIML_VENV/lib/wasm32"
+        ],
+        "libraries": [
+            "aiml_wasm"
+        ]
+    },
+    "env": {
+        "EM_CONFIG": "__exodus_cache/git/emsdk/current/.emscripten",
+        "AIML_STRICT_TOPLEVEL": "1"
+    },
+    "optimization": "0",
+    "debug": false,
+    "warnings": [],
+    "asset_directories": [
+        "assets"
+    ]
+}

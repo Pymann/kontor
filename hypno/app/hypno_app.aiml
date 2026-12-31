@@ -1,0 +1,659 @@
+# The Hypno operator app (doc/spec/hypno.md stage 3, HA-01 to HA-08): log
+# in to Kontor with a token, pick a machine, work in its terminal.  Built
+# for the web and packed as an APK (exodus-apk.json); it also runs as is:
+#   aiml hypno/app/hypno_app.aiml
+# HYPNO_SERVER / HYPNO_TOKEN fill the login fields, HYPNO_FRAMES=<n> stops
+# after n frames (smoke test).
+
+- import: "lib/vt.aiml"
+- import: "lib/keys.aiml"
+- import: "lib/link.aiml"
+- import: "lib/kit.aiml"
+
+- class:
+    name: HypnoApp
+    members:
+      - [win, window_handle, null, { access: public }]
+      - [scr, ptr<hypno.vt.Screen>, null, { access: public }]
+      - [link, ptr<hypno.link.Link>, null, { access: public }]
+      - [pnt, ptr<hypno.kit.Pointer>, null, { access: public }]
+      # 0 login, 1 machine list, 2 terminal
+      - [view, i32, 0, { access: public }]
+      - [server, string, ""]
+      - [token, string, ""]
+      - [keep, i32, 1]
+      # 0 none, 1 server, 2 token
+      - [focus, i32, 0]
+      - [note, string, ""]
+      - [font_size, f32, 16.0]
+      - [cell_w, f32, 8.0]
+      - [cell_h, f32, 16.0]
+      - [wide, f32, 0.0]
+      - [high, f32, 0.0]
+      - [ctrl_on, i32, 0]
+      - [keyboard, i32, 0]
+      - [back, i32, 0]
+      - [drag_rows, f32, 0.0]
+      - [list_ms, i64, 0]
+      - [frames, i32, 0, { access: public }]
+      - [limit, i32, 0, { access: public }]
+      # the drawn terminal, rebuilt when the screen's version moves
+      - [seen, i64, -1]
+      - [seen_back, i32, -1]
+      - [run_row, list<i32>, []]
+      - [run_col, list<i32>, []]
+      - [run_text, list<string>, []]
+      - [run_look, list<i32>, []]
+      - [run_cells, list<i32>, []]
+    methods:
+      - def:
+          name: start
+          access: public
+          return: i32
+          static_off: ["str_cmp"]
+          body:
+            - set: [<.win, { call: [engine.create_window, 900, 600, "Hypno"] }]
+            - if: { condition: { eq: [<.win, null] }, then: [{ call: [log.error, "hypno: no window"] }, { return: [1] }] }
+            - call: [gl.init]
+            - call: [gl.enable_blend]
+            - call: [ui.init]
+            - call: [input.init, <.win]
+            - call: [engine.target_fps, 30]
+            - set: [<.scr, { new: hypno.vt.Screen }]
+            - call: [<.scr.setup, 80, 24]
+            - set: [<.link, { new: hypno.link.Link }]
+            - set: [<.pnt, { new: hypno.kit.Pointer }]
+            - if: { condition: { eq: [{ call: [engine.is_mobile] }, 1] }, then: [{ set: [<.font_size, 15.0] }] }
+            - decl: [saved_font, string, { call: [storage.get, "hypno.font", ""] }]
+            - if: { condition: { gt: [saved_font.len, 0] }, then: [{ set: [<.font_size, { call: [saved_font.parse_f32] }] }] }
+            - if: { condition: { or: [{ lt: [<.font_size, 9.0] }, { gt: [<.font_size, 32.0] }] }, then: [{ set: [<.font_size, 16.0] }] }
+            - call: [<.use_font, <.font_size]
+            - decl: [envm, map<string:string>, sys.env]
+            - set: [<.server, { call: [storage.get, "hypno.server", ""] }]
+            - set: [<.token, { call: [storage.get, "hypno.token", ""] }]
+            - if: { condition: { eq: [{ call: [storage.get, "hypno.keep", "1"] }, "0"] }, then: [{ set: [<.keep, 0] }] }
+            - if: { condition: { call: [envm.has, "HYPNO_SERVER"] }, then: [{ set: [<.server, { call: [envm.get, "HYPNO_SERVER"] }] }] }
+            - if: { condition: { call: [envm.has, "HYPNO_TOKEN"] }, then: [{ set: [<.token, { call: [envm.get, "HYPNO_TOKEN"] }] }] }
+            - if:
+                condition: { call: [envm.has, "HYPNO_FRAMES"] }
+                then:
+                  - decl: [frames_text, string, { call: [envm.get, "HYPNO_FRAMES"] }]
+                  - set: [<.limit, { call: [frames_text.parse_i32] }]
+            # the web build is served by Kontor's Hypno port: that is the server
+            - if:
+                condition: { and: [{ eq: [<.server.len, 0] }, { eq: [{ call: [engine.is_web] }, 1] }] }
+                then:
+                  - decl: [page, string, { call: [storage.host] }]
+                  # in the APK the page comes from the app itself, not from Kontor
+                  - if: { condition: { and: [{ gt: [page.len, 0] }, { lt: [{ call: [page.index_of, "androidplatform"] }, 0] }] }, then: [{ set: [<.server, page] }] }
+            - if: { condition: { eq: [<.server.len, 0] }, then: [{ set: [<.focus, 1] }], else: [{ set: [<.focus, 2] }] }
+            - return: [0]
+
+      - def:
+          name: use_font
+          args: [[size, f32]]
+          body:
+            # DejaVu Sans Mono (assets/fonts/mono.ttf); the web has no system font
+            - decl: [font, ui_font, { call: [gl.font, "mono", size] }]
+            - if: { condition: { peq: [font, null] }, then: [{ set: [font, { call: [ui.load_font_default, size] }] }] }
+            - if: { condition: { eq: [font, null] }, then: [{ return }] }
+            - call: [ui.set_default_font, font]
+            - set: [<.font_size, size]
+            - set: [<.cell_w, { /: [{ call: [ui.measure_text, "MMMMMMMMMM"] }, 10.0] }]
+            - set: [<.cell_h, { call: [ui.text_height] }]
+            - if: { condition: { lt: [<.cell_w, 1.0] }, then: [{ set: [<.cell_w, { "*": [size, 0.5] }] }] }
+            - if: { condition: { lt: [<.cell_h, 1.0] }, then: [{ set: [<.cell_h, size] }] }
+            - set: [<.seen, -1]
+
+      # Height of the bars above and below the terminal.
+      - def:
+          name: bar_h
+          return: f32
+          body:
+            - decl: [out, f32, { "*": [<.cell_h, 2.4] }]
+            - if: { condition: { lt: [out, 40.0] }, then: [{ set: [out, 40.0] }] }
+            - return: [out]
+
+      - def:
+          name: want_keyboard
+          args: [[want, i32]]
+          body:
+            - if: { condition: { eq: [want, <.keyboard] }, then: [{ return }] }
+            - set: [<.keyboard, want]
+            # read by web/shell.html on the next touch (HA-07)
+            - call: [storage.set, "hypno.kbd", "${want}"]
+
+      # Text typed into the focused login field.
+      - def:
+          name: edit
+          args: [[text, string]]
+          body:
+            - if: { condition: { eq: [<.focus, 1] }, then: [{ set: [<.server, "${<.server}${text}"] }] }
+            - if: { condition: { eq: [<.focus, 2] }, then: [{ set: [<.token, "${<.token}${text}"] }] }
+
+      - def:
+          name: erase
+          body:
+            - if: { condition: { and: [{ eq: [<.focus, 1] }, { gt: [<.server.len, 0] }] }, then: [{ set: [<.server, { call: [<.server.substr, 0, { -: [<.server.len, 1] }] }] }] }
+            - if: { condition: { and: [{ eq: [<.focus, 2] }, { gt: [<.token.len, 0] }] }, then: [{ set: [<.token, { call: [<.token.substr, 0, { -: [<.token.len, 1] }] }] }] }
+
+      - def:
+          name: connect
+          body:
+            - set: [<.note, "Verbinde ..."]
+            - decl: [done, i32, { call: [<.link.login, <.server, <.token] }]
+            - if:
+                condition: { eq: [done, 0] }
+                then:
+                  - set: [<.note, <.link.problem]
+                  - { return }
+            - call: [storage.set, "hypno.server", <.server]
+            - call: [storage.set, "hypno.keep", "${<.keep}"]
+            - if: { condition: { eq: [<.keep, 1] }, then: [{ call: [storage.set, "hypno.token", <.token] }], else: [{ call: [storage.delete, "hypno.token"] }] }
+            - set: [<.note, ""]
+            - set: [<.view, 1]
+            - set: [<.focus, 0]
+            - call: [<.want_keyboard, 0]
+            - set: [<.list_ms, { call: [time.mono_ms] }]
+
+      # Keyboard events for the login view.
+      - def:
+          name: login_keys
+          static_off: ["str_cmp"]
+          body:
+            - while:
+                condition: { call: [input.has_event] }
+                body:
+                  - decl: [evt, input_event, { call: [input.next_event] }]
+                  - if: { condition: { eq: [evt.type, "text"] }, then: [{ call: [<.edit, evt.char_] }] }
+                  - if:
+                      condition: { or: [{ eq: [evt.type, "key_down"] }, { eq: [evt.type, "key_repeat"] }] }
+                      then:
+                        - if: { condition: { eq: [evt.key, "Backspace"] }, then: [{ call: [<.erase] }] }
+                        - if: { condition: { eq: [evt.key, "Tab"] }, then: [{ set: [<.focus, { +: [{ "%": [<.focus, 2] }, 1] }] }] }
+                        - if:
+                            condition: { and: [{ eq: [evt.key, "V"] }, { call: [input.key_down, "Ctrl"] }] }
+                            then:
+                              - decl: [clip, string, { call: [input.clipboard_get] }]
+                              - call: [<.edit, { call: [clip.trim] }]
+                        - if: { condition: { or: [{ eq: [evt.key, "Enter"] }, { eq: [evt.key, "NumEnter"] }] }, then: [{ call: [<.connect] }] }
+
+      - def:
+          name: draw_login
+          body:
+            - call: [<.login_keys]
+            - decl: [line, f32, { "*": [<.cell_h, 2.6] }]
+            - if: { condition: { lt: [line, 44.0] }, then: [{ set: [line, 44.0] }] }
+            - decl: [left, f32, 20.0]
+            - decl: [wide, f32, { -: [<.wide, 40.0] }]
+            - if: { condition: { gt: [wide, 560.0] }, then: [{ set: [wide, 560.0] }, { set: [left, { /: [{ -: [<.wide, 560.0] }, 2.0] }] }] }
+            - decl: [top, f32, 24.0]
+            - call: [ui.draw_text, left, top, "Hypno: Rechner fernbedienen", 0xffffffff]
+            - set: [top, { +: [top, { "*": [<.cell_h, 2.0] }] }]
+            - call: [ui.draw_text, left, top, "Server (Host:Port des Hypno-Ports)", 0xa0a8b8ff]
+            - set: [top, { +: [top, { "*": [<.cell_h, 1.3] }] }]
+            - decl: [box1, vec4, { call: [hypno.kit.rect, left, top, wide, line] }]
+            - call: [hypno.kit.field, box1, <.server, 0, { call: [<.flag, { eq: [<.focus, 1] }] }]
+            - if: { condition: { eq: [{ call: [<.pnt.tapped, box1] }, 1] }, then: [{ set: [<.focus, 1] }, { call: [<.want_keyboard, 1] }] }
+            - set: [top, { +: [top, line, { "*": [<.cell_h, 1.0] }] }]
+            - call: [ui.draw_text, left, top, "Token (Recht hypno)", 0xa0a8b8ff]
+            - set: [top, { +: [top, { "*": [<.cell_h, 1.3] }] }]
+            - decl: [box2, vec4, { call: [hypno.kit.rect, left, top, wide, line] }]
+            - call: [hypno.kit.field, box2, <.token, 1, { call: [<.flag, { eq: [<.focus, 2] }] }]
+            - if: { condition: { eq: [{ call: [<.pnt.tapped, box2] }, 1] }, then: [{ set: [<.focus, 2] }, { call: [<.want_keyboard, 1] }] }
+            - set: [top, { +: [top, line, { "*": [<.cell_h, 1.0] }] }]
+            - decl: [half, f32, { /: [{ -: [wide, 12.0] }, 2.0] }]
+            - decl: [keep_box, vec4, { call: [hypno.kit.rect, left, top, half, line] }]
+            - if: { condition: { eq: [{ call: [hypno.kit.button, <.pnt, keep_box, "Token merken", <.keep] }, 1] }, then: [{ set: [<.keep, { -: [1, <.keep] }] }] }
+            - decl: [paste_box, vec4, { call: [hypno.kit.rect, { +: [left, half, 12.0] }, top, half, line] }]
+            - if:
+                condition: { eq: [{ call: [hypno.kit.button, <.pnt, paste_box, "Token einfuegen", 0] }, 1] }
+                then:
+                  - decl: [clip, string, { call: [input.clipboard_get] }]
+                  - if: { condition: { gt: [clip.len, 0] }, then: [{ set: [<.token, { call: [clip.trim] }] }] }
+            - set: [top, { +: [top, line, 12.0] }]
+            - decl: [go_box, vec4, { call: [hypno.kit.rect, left, top, wide, line] }]
+            - if: { condition: { eq: [{ call: [hypno.kit.button, <.pnt, go_box, "Verbinden", 1] }, 1] }, then: [{ call: [<.connect] }] }
+            - set: [top, { +: [top, line, 14.0] }]
+            - if: { condition: { gt: [<.note.len, 0] }, then: [{ call: [ui.draw_text, left, top, <.note, 0xffb070ff] }] }
+            - set: [top, { +: [top, { "*": [<.cell_h, 1.6] }] }]
+            - call: [ui.draw_text, left, top, "Lange druecken fuegt im Feld die Zwischenablage ein.", 0x7a8294ff]
+
+      - def:
+          name: flag
+          args: [[cond, bool]]
+          return: i32
+          body:
+            - if: { condition: cond, then: [{ return: [1] }] }
+            - return: [0]
+
+      # The terminal size that fits the window.
+      - def:
+          name: fit
+          body:
+            - decl: [cols, i32, { call: [math.floor, { /: [{ -: [<.wide, 8.0] }, <.cell_w] }] }]
+            - decl: [rows, i32, { call: [math.floor, { /: [{ -: [{ -: [<.high, { "*": [{ call: [<.bar_h] }, 2.0] }] }, 8.0] }, <.cell_h] }] }]
+            - if: { condition: { lt: [cols, 20] }, then: [{ set: [cols, 20] }] }
+            - if: { condition: { lt: [rows, 5] }, then: [{ set: [rows, 5] }] }
+            - if: { condition: { gt: [cols, 400] }, then: [{ set: [cols, 400] }] }
+            - if: { condition: { gt: [rows, 200] }, then: [{ set: [rows, 200] }] }
+            - if:
+                condition: { or: [{ neq: [cols, <.scr.cols] }, { neq: [rows, <.scr.rows] }] }
+                then:
+                  - call: [<.scr.resize, cols, rows]
+                  - call: [<.link.resize, cols, rows]
+                  - set: [<.seen, -1]
+
+      - def:
+          name: open_term
+          args: [[machine, string]]
+          body:
+            - call: [<.fit]
+            - call: [<.scr.setup, <.scr.cols, <.scr.rows]
+            - set: [<.back, 0]
+            - call: [<.link.open, machine, <.scr.cols, <.scr.rows, 3600]
+            - set: [<.view, 2]
+            - call: [<.want_keyboard, 1]
+
+      - def:
+          name: draw_list
+          static_off: ["str_cmp"]
+          body:
+            - call: [input.clear_events]
+            - if:
+                condition: { gt: [{ -: [{ call: [time.mono_ms] }, <.list_ms] }, 10000] }
+                then:
+                  - call: [<.link.refresh]
+                  - set: [<.list_ms, { call: [time.mono_ms] }]
+            - decl: [bar, f32, { call: [<.bar_h] }]
+            - call: [ui.draw_rect, 0.0, 0.0, <.wide, bar, 0x1b1f27ff]
+            - call: [ui.draw_text, 12.0, { /: [{ -: [bar, <.cell_h] }, 2.0] }, "Rechner (${<.link.user})", 0xffffffff]
+            - decl: [knob, f32, { "*": [<.cell_w, 13.0] }]
+            - decl: [out_box, vec4, { call: [hypno.kit.rect, { -: [<.wide, { +: [knob, 6.0] }] }, 4.0, knob, { -: [bar, 8.0] }] }]
+            - if:
+                condition: { eq: [{ call: [hypno.kit.button, <.pnt, out_box, "Abmelden", 0] }, 1] }
+                then:
+                  - call: [<.link.drop]
+                  - set: [<.view, 0]
+                  - { return }
+            - decl: [new_box, vec4, { call: [hypno.kit.rect, { -: [<.wide, { "*": [{ +: [knob, 6.0] }, 2.0] }] }, 4.0, knob, { -: [bar, 8.0] }] }]
+            - if:
+                condition: { eq: [{ call: [hypno.kit.button, <.pnt, new_box, "Neu laden", 0] }, 1] }
+                then:
+                  - call: [<.link.refresh]
+                  - set: [<.list_ms, { call: [time.mono_ms] }]
+            - decl: [top, f32, { +: [bar, 10.0] }]
+            - decl: [row_h, f32, { "*": [<.cell_h, 3.4] }]
+            - if: { condition: { lt: [row_h, 56.0] }, then: [{ set: [row_h, 56.0] }] }
+            - if:
+                condition: { eq: [<.link.machines.len, 0] }
+                then:
+                  - decl: [none, string, "Noch kein Rechner aufgenommen."]
+                  - if: { condition: { eq: [<.link.lists, 0] }, then: [{ set: [none, "Lade ..."] }] }
+                  - call: [ui.draw_text, 14.0, top, none, 0xa0a8b8ff]
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, <.link.machines.len] }
+                body:
+                  - decl: [one, hypno.link.Machine, { at: [<.link.machines, num] }]
+                  - decl: [box, vec4, { call: [hypno.kit.rect, 10.0, top, { -: [<.wide, 20.0] }, row_h] }]
+                  - decl: [fill, i32, 0x1f232bff]
+                  - if: { condition: { eq: [{ call: [<.pnt.holding, box] }, 1] }, then: [{ set: [fill, 0x2e3644ff] }] }
+                  - call: [ui.draw_rect, box.x, box.y, box.z, box.w, fill]
+                  - decl: [dot, i32, 0x6b7280ff]
+                  - decl: [state, string, "offline"]
+                  - if: { condition: { eq: [one.online, 1] }, then: [{ set: [dot, 0x34d399ff] }, { set: [state, "online"] }] }
+                  - if: { condition: { eq: [one.revoked, 1] }, then: [{ set: [dot, 0xf87171ff] }, { set: [state, "widerrufen"] }] }
+                  - if: { condition: { and: [{ eq: [one.online, 1] }, { eq: [one.terminal, 0] }] }, then: [{ set: [state, "online, Terminal aus"] }] }
+                  - call: [ui.draw_rect, 20.0, { +: [top, { /: [{ -: [row_h, 12.0] }, 2.0] }] }, 12.0, 12.0, dot]
+                  - decl: [title, string, one.name]
+                  - if: { condition: { eq: [title.len, 0] }, then: [{ set: [title, one.mid] }] }
+                  - call: [ui.draw_text, 44.0, { +: [top, { "*": [row_h, 0.18] }] }, title, 0xffffffff]
+                  - decl: [about, string, "${state}  ${one.host}  ${one.osname}"]
+                  - call: [ui.draw_text, 44.0, { +: [top, { "*": [row_h, 0.55] }] }, about, 0x9aa3b5ff]
+                  - if:
+                      condition: { eq: [{ call: [<.pnt.tapped, box] }, 1] }
+                      then:
+                        - if:
+                            condition: { and: [{ eq: [one.online, 1] }, { eq: [one.terminal, 1] }, { eq: [one.revoked, 0] }] }
+                            then:
+                              - call: [<.open_term, one.mid]
+                            else:
+                              - set: [<.note, "${title}: ${state}"]
+                  - set: [top, { +: [top, row_h, 8.0] }]
+                  - set: [num, { +: [num, 1] }]
+            - if: { condition: { gt: [<.note.len, 0] }, then: [{ call: [ui.draw_text, 14.0, { +: [top, 8.0] }, <.note, 0xffb070ff] }] }
+
+      # Sends typed text; an armed Ctrl turns a letter into its control code.
+      - def:
+          name: send_text
+          args: [[text, string]]
+          body:
+            - decl: [out, string, text]
+            - if:
+                condition: { and: [{ eq: [<.ctrl_on, 1] }, { eq: [text.len, 1] }] }
+                then:
+                  - decl: [made, string, { call: [hypno.keys.with_ctrl, { call: [text.upper] }] }]
+                  - if: { condition: { gt: [made.len, 0] }, then: [{ set: [out, made] }] }
+                  - set: [<.ctrl_on, 0]
+            - set: [<.back, 0]
+            - call: [<.link.type, out]
+
+      - def:
+          name: term_keys
+          static_off: ["str_cmp"]
+          body:
+            - while:
+                condition: { call: [input.has_event] }
+                body:
+                  - decl: [evt, input_event, { call: [input.next_event] }]
+                  - if: { condition: { eq: [evt.type, "text"] }, then: [{ call: [<.send_text, evt.char_] }] }
+                  - if:
+                      condition: { or: [{ eq: [evt.type, "key_down"] }, { eq: [evt.type, "key_repeat"] }] }
+                      then:
+                        - decl: [ctrl, bool, { call: [input.key_down, "Ctrl"] }]
+                        - decl: [shift, bool, { call: [input.key_down, "Shift"] }]
+                        - if:
+                            condition: { and: [ctrl, shift, { eq: [evt.key, "V"] }] }
+                            then:
+                              - call: [<.send_text, { call: [input.clipboard_get] }]
+                            else:
+                              - decl: [made, string, ""]
+                              - if: { condition: ctrl, then: [{ set: [made, { call: [hypno.keys.with_ctrl, evt.key] }] }] }
+                              - if: { condition: { eq: [made.len, 0] }, then: [{ set: [made, { call: [hypno.keys.for_key, evt.key, <.scr.app_cursor] }] }] }
+                              - if: { condition: { gt: [made.len, 0] }, then: [{ set: [<.ctrl_on, 0] }, { set: [<.back, 0] }, { call: [<.link.type, made] }] }
+
+      # Groups the visible rows into runs of one look (HA-06).
+      - def:
+          name: build_runs
+          body:
+            - call: [<.run_row.clear]
+            - call: [<.run_col.clear]
+            - call: [<.run_text.clear]
+            - call: [<.run_look.clear]
+            - call: [<.run_cells.clear]
+            - decl: [row, i32, 0]
+            - while:
+                condition: { lt: [row, <.scr.rows] }
+                body:
+                  # with `back` lines of history shown, the top rows come from it
+                  - decl: [hist, i32, { -: [<.back, row] }]
+                  - decl: [col, i32, 0]
+                  - decl: [text, string, ""]
+                  - decl: [look, i32, -1]
+                  - decl: [start, i32, 0]
+                  - decl: [cells, i32, 0]
+                  - while:
+                      condition: { lt: [col, <.scr.cols] }
+                      body:
+                        - decl: [code, i32, 32]
+                        - decl: [here, i32, { call: [hypno.vt.plain] }]
+                        - if:
+                            condition: { gt: [hist, 0] }
+                            then:
+                              - set: [code, { call: [<.scr.hist_char, hist, col] }]
+                              - set: [here, { call: [<.scr.hist_look, hist, col] }]
+                            else:
+                              - set: [code, { call: [<.scr.char_at, col, { -: [row, <.back] }] }]
+                              - set: [here, { call: [<.scr.look_at, col, { -: [row, <.back] }] }]
+                        - if:
+                            condition: { neq: [here, look] }
+                            then:
+                              - if: { condition: { gt: [cells, 0] }, then: [{ call: [<.push_run, row, start, text, look, cells] }] }
+                              - set: [text, ""]
+                              - set: [look, here]
+                              - set: [start, col]
+                              - set: [cells, 0]
+                        - decl: [one, string, { call: [<.scr.glyph, code] }]
+                        - set: [text, "${text}${one}"]
+                        - set: [cells, { +: [cells, 1] }]
+                        - set: [col, { +: [col, 1] }]
+                  - if: { condition: { gt: [cells, 0] }, then: [{ call: [<.push_run, row, start, text, look, cells] }] }
+                  - set: [row, { +: [row, 1] }]
+            - set: [<.seen, <.scr.version]
+            - set: [<.seen_back, <.back]
+
+      - def:
+          name: push_run
+          args: [[row, i32], [col, i32], [text, string], [look, i32], [cells, i32]]
+          body:
+            - call: [<.run_row.push, row]
+            - call: [<.run_col.push, col]
+            - call: [<.run_text.push, text]
+            - call: [<.run_look.push, look]
+            - call: [<.run_cells.push, cells]
+
+      - def:
+          name: colour
+          args: [[idx, i32], [dflt, i32]]
+          return: i32
+          body:
+            - if: { condition: { ge: [idx, 256] }, then: [{ return: [dflt] }] }
+            - return: [{ call: [hypno.vt.rgba, idx] }]
+
+      - def:
+          name: draw_screen
+          args: [[top, f32]]
+          body:
+            - if: { condition: { or: [{ neq: [<.seen, <.scr.version] }, { neq: [<.seen_back, <.back] }] }, then: [{ call: [<.build_runs] }] }
+            - decl: [plain_fg, i32, 0xd8dde6ff]
+            - decl: [plain_bg, i32, 0x0e1014ff]
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, <.run_row.len] }
+                body:
+                  - decl: [look, i32, { at: [<.run_look, num] }]
+                  - decl: [flags, i32, { call: [hypno.vt.flags_of, look] }]
+                  - decl: [fore, i32, { call: [<.colour, { call: [hypno.vt.fg_of, look] }, plain_fg] }]
+                  - decl: [ground, i32, { call: [<.colour, { call: [hypno.vt.bg_of, look] }, plain_bg] }]
+                  # bold makes the eight base colours bright
+                  - decl: [fg_idx, i32, { call: [hypno.vt.fg_of, look] }]
+                  - if: { condition: { and: [{ eq: [{ call: [hypno.vt.has_flag, flags, 1] }, 1] }, { lt: [fg_idx, 8] }] }, then: [{ set: [fore, { call: [hypno.vt.rgba, { +: [fg_idx, 8] }] }] }] }
+                  - if:
+                      condition: { eq: [{ call: [hypno.vt.has_flag, flags, 2] }, 1] }
+                      then:
+                        - decl: [swap, i32, fore]
+                        - set: [fore, ground]
+                        - set: [ground, swap]
+                  - decl: [left, f32, { +: [4.0, { "*": [<.cell_w, { cast: [{ at: [<.run_col, num] }, f32] }] }] }]
+                  - decl: [ypos, f32, { +: [top, { "*": [<.cell_h, { cast: [{ at: [<.run_row, num] }, f32] }] }] }]
+                  - decl: [span, f32, { "*": [<.cell_w, { cast: [{ at: [<.run_cells, num] }, f32] }] }]
+                  - if: { condition: { neq: [ground, plain_bg] }, then: [{ call: [ui.draw_rect, left, ypos, span, <.cell_h, ground] }] }
+                  - decl: [text, string, { at: [<.run_text, num] }]
+                  - decl: [inked, string, { call: [text.trim] }]
+                  - if: { condition: { gt: [inked.len, 0] }, then: [{ call: [ui.draw_text, left, ypos, text, fore] }] }
+                  - if: { condition: { eq: [{ call: [hypno.vt.has_flag, flags, 4] }, 1] }, then: [{ call: [ui.draw_rect, left, { -: [{ +: [ypos, <.cell_h] }, 1.0] }, span, 1.0, fore] }] }
+                  - set: [num, { +: [num, 1] }]
+            # the cursor, while the live screen is shown
+            - if:
+                condition: { and: [{ eq: [<.back, 0] }, { eq: [<.scr.cursor_on, 1] }, { eq: [<.link.opened, 1] }] }
+                then:
+                  - decl: [cur_x, f32, { +: [4.0, { "*": [<.cell_w, { cast: [<.scr.curx, f32] }] }] }]
+                  - decl: [cur_y, f32, { +: [top, { "*": [<.cell_h, { cast: [<.scr.cury, f32] }] }] }]
+                  - call: [ui.draw_rect, cur_x, cur_y, <.cell_w, <.cell_h, 0x9fb7d0b0]
+
+      # Swiping over the terminal scrolls the history.
+      - def:
+          name: scroll_drag
+          args: [[area, vec4]]
+          body:
+            - if: { condition: { eq: [<.pnt.pressed, 1] }, then: [{ set: [<.drag_rows, 0.0] }] }
+            - if:
+                condition: { and: [{ eq: [<.pnt.down, 1] }, { eq: [{ call: [<.pnt.inside, area, <.pnt.press_x, <.pnt.press_y] }, 1] }] }
+                then:
+                  - decl: [moved, f32, { /: [{ -: [<.pnt.pos_y, <.pnt.press_y] }, <.cell_h] }]
+                  - decl: [step, i32, { call: [math.floor, { -: [moved, <.drag_rows] }] }]
+                  - if:
+                      condition: { neq: [step, 0] }
+                      then:
+                        - set: [<.drag_rows, { +: [<.drag_rows, { cast: [step, f32] }] }]
+                        - set: [<.back, { call: [<.scr_clamp, { +: [<.back, step] }] }]
+            - decl: [wheel, vec2, { call: [input.mouse_scroll] }]
+            - if: { condition: { gt: [wheel.y, 0.0] }, then: [{ set: [<.back, { call: [<.scr_clamp, { +: [<.back, 3] }] }] }] }
+            - if: { condition: { lt: [wheel.y, 0.0] }, then: [{ set: [<.back, { call: [<.scr_clamp, { -: [<.back, 3] }] }] }] }
+            # a tap on the terminal brings the keyboard
+            - if: { condition: { eq: [{ call: [<.pnt.tapped, area] }, 1] }, then: [{ set: [<.keyboard, 0] }, { call: [<.want_keyboard, 1] }] }
+
+      - def:
+          name: scr_clamp
+          args: [[val, i32]]
+          return: i32
+          body:
+            - if: { condition: { lt: [val, 0] }, then: [{ return: [0] }] }
+            - if: { condition: { gt: [val, <.scr.hist_count] }, then: [{ return: [<.scr.hist_count] }] }
+            - return: [val]
+
+      # The row of keys a phone keyboard lacks.
+      - def:
+          name: draw_extra_keys
+          args: [[top, f32], [high, f32]]
+          body:
+            - decl: [labels, list<string>, ["Esc", "Tab", "Strg", "<", "^", "v", ">", "|", "~", "/", "-"]]
+            - decl: [sends, list<string>, ["Escape", "Tab", "", "Left", "Up", "Down", "Right", "|", "~", "/", "-"]]
+            - decl: [wide, f32, { /: [{ -: [<.wide, 4.0] }, { cast: [labels.len, f32] }] }]
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, labels.len] }
+                body:
+                  - decl: [box, vec4, { call: [hypno.kit.rect, { +: [2.0, { "*": [wide, { cast: [num, f32] }] }] }, { +: [top, 3.0] }, { -: [wide, 3.0] }, { -: [high, 6.0] }] }]
+                  - decl: [lit, i32, 0]
+                  - if: { condition: { and: [{ eq: [num, 2] }, { eq: [<.ctrl_on, 1] }] }, then: [{ set: [lit, 1] }] }
+                  - if:
+                      condition: { eq: [{ call: [hypno.kit.button, <.pnt, box, { at: [labels, num] }, lit] }, 1] }
+                      then:
+                        - decl: [what, string, { at: [sends, num] }]
+                        - if:
+                            condition: { eq: [num, 2] }
+                            then:
+                              - set: [<.ctrl_on, { -: [1, <.ctrl_on] }]
+                            else:
+                              - decl: [made, string, { call: [hypno.keys.for_key, what, <.scr.app_cursor] }]
+                              - if: { condition: { eq: [made.len, 0] }, then: [{ call: [<.send_text, what] }], else: [{ set: [<.back, 0] }, { call: [<.link.type, made] }] }
+                  - set: [num, { +: [num, 1] }]
+
+      - def:
+          name: draw_term
+          static_off: ["str_cmp"]
+          body:
+            - call: [<.fit]
+            - call: [<.term_keys]
+            - decl: [bar, f32, { call: [<.bar_h] }]
+            - call: [ui.draw_rect, 0.0, 0.0, <.wide, bar, 0x1b1f27ff]
+            - decl: [title, string, <.link.machine]
+            - if: { condition: { gt: [<.scr.title.len, 0] }, then: [{ set: [title, <.scr.title] }] }
+            - if: { condition: { gt: [<.back, 0] }, then: [{ set: [title, "${title}  [-${<.back}]"] }] }
+            - decl: [knob, f32, { "*": [<.cell_w, 6.0] }]
+            - if: { condition: { lt: [knob, 54.0] }, then: [{ set: [knob, 54.0] }] }
+            - decl: [right, f32, { -: [<.wide, 4.0] }]
+            - decl: [end_box, vec4, { call: [hypno.kit.rect, { -: [right, { "*": [knob, 1.4] }] }, 4.0, { "*": [knob, 1.4] }, { -: [bar, 8.0] }] }]
+            - set: [right, { -: [{ -: [right, { "*": [knob, 1.4] }] }, 4.0] }]
+            - decl: [big_box, vec4, { call: [hypno.kit.rect, { -: [right, knob] }, 4.0, knob, { -: [bar, 8.0] }] }]
+            - set: [right, { -: [{ -: [right, knob] }, 4.0] }]
+            - decl: [small_box, vec4, { call: [hypno.kit.rect, { -: [right, knob] }, 4.0, knob, { -: [bar, 8.0] }] }]
+            - set: [right, { -: [{ -: [right, knob] }, 4.0] }]
+            - decl: [kbd_box, vec4, { call: [hypno.kit.rect, { -: [right, { "*": [knob, 1.4] }] }, 4.0, { "*": [knob, 1.4] }, { -: [bar, 8.0] }] }]
+            - set: [right, { -: [{ -: [right, { "*": [knob, 1.4] }] }, 8.0] }]
+            # the title gets what is left
+            - decl: [room, i32, { call: [math.floor, { /: [{ -: [right, 12.0] }, <.cell_w] }] }]
+            - if: { condition: { and: [{ gt: [room, 3] }, { gt: [title.len, room] }] }, then: [{ set: [title, { call: [title.substr, 0, room] }] }] }
+            - call: [ui.draw_text, 10.0, { /: [{ -: [bar, <.cell_h] }, 2.0] }, title, 0xffffffff]
+            - if:
+                condition: { eq: [{ call: [hypno.kit.button, <.pnt, kbd_box, "Tast.", <.keyboard] }, 1] }
+                then:
+                  - decl: [flip, i32, { -: [1, <.keyboard] }]
+                  - set: [<.keyboard, { -: [1, flip] }]
+                  - call: [<.want_keyboard, flip]
+            - if:
+                condition: { eq: [{ call: [hypno.kit.button, <.pnt, small_box, "A-", 0] }, 1] }
+                then:
+                  - if: { condition: { gt: [<.font_size, 9.0] }, then: [{ call: [<.use_font, { -: [<.font_size, 1.0] }] }, { call: [storage.set, "hypno.font", "${<.font_size}"] }] }
+            - if:
+                condition: { eq: [{ call: [hypno.kit.button, <.pnt, big_box, "A+", 0] }, 1] }
+                then:
+                  - if: { condition: { lt: [<.font_size, 32.0] }, then: [{ call: [<.use_font, { +: [<.font_size, 1.0] }] }, { call: [storage.set, "hypno.font", "${<.font_size}"] }] }
+            - decl: [ending, i32, 0]
+            - if: { condition: { eq: [{ call: [hypno.kit.button, <.pnt, end_box, "Ende", 0] }, 1] }, then: [{ set: [ending, 1] }] }
+            - decl: [top, f32, { +: [bar, 4.0] }]
+            - decl: [foot, f32, { -: [<.high, bar] }]
+            - decl: [area, vec4, { call: [hypno.kit.rect, 0.0, top, <.wide, { -: [foot, top] }] }]
+            - call: [<.scroll_drag, area]
+            - call: [<.draw_screen, top]
+            - call: [ui.draw_rect, 0.0, foot, <.wide, bar, 0x1b1f27ff]
+            - call: [<.draw_extra_keys, foot, bar]
+            # waiting, or the session has ended
+            - decl: [banner, string, ""]
+            - if: { condition: { and: [{ eq: [<.link.opened, 0] }, { eq: [<.link.ended.len, 0] }] }, then: [{ set: [banner, "Oeffne Terminal ..."] }] }
+            - if: { condition: { gt: [<.link.ended.len, 0] }, then: [{ set: [banner, "Sitzung beendet (${<.link.ended})"] }] }
+            - if:
+                condition: { gt: [banner.len, 0] }
+                then:
+                  - decl: [box_w, f32, { +: [{ call: [ui.measure_text, banner] }, 40.0] }]
+                  - if: { condition: { lt: [box_w, 280.0] }, then: [{ set: [box_w, 280.0] }] }
+                  - decl: [box_x, f32, { /: [{ -: [<.wide, box_w] }, 2.0] }]
+                  - decl: [box_y, f32, { +: [top, 30.0] }]
+                  - call: [ui.draw_rect, box_x, box_y, box_w, { "*": [bar, 2.6] }, 0x262b35f0]
+                  - call: [ui.draw_text, { +: [box_x, 20.0] }, { +: [box_y, 12.0] }, banner, 0xffd38aff]
+                  - if:
+                      condition: { gt: [<.link.ended.len, 0] }
+                      then:
+                        - decl: [half, f32, { /: [{ -: [box_w, 30.0] }, 2.0] }]
+                        - decl: [again_box, vec4, { call: [hypno.kit.rect, { +: [box_x, 10.0] }, { +: [box_y, bar] }, half, { -: [bar, 4.0] }] }]
+                        - if: { condition: { eq: [{ call: [hypno.kit.button, <.pnt, again_box, "Neu oeffnen", 1] }, 1] }, then: [{ call: [<.open_term, <.link.machine] }] }
+                        - decl: [list_box, vec4, { call: [hypno.kit.rect, { +: [box_x, 20.0, half] }, { +: [box_y, bar] }, half, { -: [bar, 4.0] }] }]
+                        - if: { condition: { eq: [{ call: [hypno.kit.button, <.pnt, list_box, "Zur Liste", 0] }, 1] }, then: [{ set: [ending, 2] }] }
+            - if:
+                condition: { gt: [ending, 0] }
+                then:
+                  - call: [<.link.hang_up]
+                  - call: [<.want_keyboard, 0]
+                  - set: [<.view, 1]
+                  - set: [<.ctrl_on, 0]
+                  - call: [<.link.refresh]
+
+      - def:
+          name: frame
+          access: public
+          body:
+            - set: [<.frames, { +: [<.frames, 1] }]
+            - decl: [size, ivec2, { call: [engine.framebuffer_size, <.win] }]
+            - set: [<.wide, { cast: [size.x, f32] }]
+            - set: [<.high, { cast: [size.y, f32] }]
+            - call: [gl.viewport, 0, 0, size.x, size.y]
+            - call: [gl.clear_all, 0.055, 0.063, 0.078, 1.0]
+            - call: [<.link.pump, <.scr, 200]
+            # the connection broke: back to the login with the reason
+            - if:
+                condition: { and: [{ gt: [<.view, 0] }, { eq: [<.link.state, 0] }] }
+                then:
+                  - set: [<.view, 0]
+                  - set: [<.note, <.link.problem]
+            - call: [<.pnt.read]
+            - call: [ui.begin, <.win]
+            - if: { condition: { eq: [<.view, 0] }, then: [{ call: [<.draw_login] }] }
+            - if: { condition: { eq: [<.view, 1] }, then: [{ call: [<.draw_list] }] }
+            - if: { condition: { eq: [<.view, 2] }, then: [{ call: [<.draw_term] }] }
+            - call: [ui.end]
+            - if: { condition: { and: [{ gt: [<.limit, 0] }, { ge: [<.frames, <.limit] }] }, then: [{ call: [engine.quit, <.win] }] }
+
+- decl: [g_hypno_app, ptr<HypnoApp>, null, { singleton: true }]
+
+- def:
+    name: hypno_update
+    args: [[dtf, f32]]
+    body:
+      - if: { condition: { peq: [g_hypno_app, null] }, then: [{ return: [] }] }
+      - call: [g_hypno_app.frame]
+
+- def:
+    name: hypno_render
+    body: [{ return: [] }]
+
+- def:
+    name: main
+    return: i32
+    body:
+      - set: [g_hypno_app, { new: HypnoApp }]
+      - if: { condition: { neq: [{ call: [g_hypno_app.start] }, 0] }, then: [{ return: [1] }] }
+      - call: [engine.run, g_hypno_app.win, hypno_update, hypno_render]
+      - call: [g_hypno_app.link.drop]
+      - return: [0]

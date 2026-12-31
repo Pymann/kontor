@@ -1,0 +1,146 @@
+# hypno.frame — reading Kontor's frames in the operator app without the
+# json and base64 runtimes, which the web build does not have (doc/spec/
+# hypno.md HA-05).  Kontor writes its frames itself (lib/hypno_hub.aiml),
+# flat objects with string, number and boolean fields; the machine list
+# is the only array, of flat objects with one array (caps) each.
+
+- namespace: hypno.frame
+
+# Where the value of field `key` starts in `text` (after the colon), -1
+# when there is none.
+- def:
+    name: value_at
+    args: [[text, string], [key, string]]
+    return: i32
+    body:
+      - decl: [mark, string, "\"${key}\":"]
+      - decl: [pos, i32, { call: [text.index_of, mark] }]
+      - if: { condition: { lt: [pos, 0] }, then: [{ return: [-1] }] }
+      - return: [{ +: [pos, mark.len] }]
+
+# The end of the JSON string that starts at `from` (just after its
+# opening quote): the index of the closing quote.
+- def:
+    name: string_end
+    static_off: ["str_cmp"]
+    args: [[text, string], [from, i32]]
+    return: i32
+    body:
+      - decl: [pos, i32, from]
+      - while:
+          condition: { lt: [pos, text.len] }
+          body:
+            - decl: [one, string, { call: [text.substr, pos, 1] }]
+            - if: { condition: { eq: [one, "\""] }, then: [{ return: [pos] }] }
+            - if: { condition: { eq: [one, "\\"] }, then: [{ set: [pos, { +: [pos, 2] }] }], else: [{ set: [pos, { +: [pos, 1] }] }] }
+      - return: [text.len]
+
+# Field `key` of a flat object as text: strings unescaped (\" and \\),
+# numbers and true/false as written, "" when missing or null.
+- def:
+    name: field
+    static_off: ["str_cmp"]
+    args: [[text, string], [key, string]]
+    return: string
+    body:
+      - decl: [pos, i32, { call: [hypno.frame.value_at, text, key] }]
+      - if: { condition: { lt: [pos, 0] }, then: [{ return: [""] }] }
+      - if:
+          condition: { eq: [{ call: [text.substr, pos, 1] }, "\""] }
+          then:
+            - decl: [stop, i32, { call: [hypno.frame.string_end, text, { +: [pos, 1] }] }]
+            - decl: [raw, string, { call: [text.substr, { +: [pos, 1] }, { -: [{ -: [stop, pos] }, 1] }] }]
+            - if: { condition: { lt: [{ call: [raw.index_of, "\\"] }, 0] }, then: [{ return: [raw] }] }
+            - decl: [out, string, { call: [raw.replace, "\\\"", "\""] }]
+            - set: [out, { call: [out.replace, "\\/", "/"] }]
+            - return: [{ call: [out.replace, "\\\\", "\\"] }]
+      - decl: [stop, i32, pos]
+      - decl: [going, i32, 1]
+      - while:
+          condition: { and: [{ lt: [stop, text.len] }, { eq: [going, 1] }] }
+          body:
+            - decl: [one, string, { call: [text.substr, stop, 1] }]
+            - if: { condition: { or: [{ eq: [one, ","] }, { eq: [one, "}"] }, { eq: [one, "]"] }] }, then: [{ set: [going, 0] }], else: [{ set: [stop, { +: [stop, 1] }] }] }
+      - decl: [piece, string, { call: [text.substr, pos, { -: [stop, pos] }] }]
+      - decl: [word, string, { call: [piece.trim] }]
+      - if: { condition: { eq: [word, "null"] }, then: [{ return: [""] }] }
+      - return: [word]
+
+# The objects of the array in field `key`, each as its own text.
+- def:
+    name: objects
+    static_off: ["str_cmp"]
+    args: [[text, string], [key, string]]
+    return: list<string>
+    body:
+      - decl: [out, list<string>, []]
+      - decl: [pos, i32, { call: [hypno.frame.value_at, text, key] }]
+      - if: { condition: { lt: [pos, 0] }, then: [{ return: [out] }] }
+      - decl: [depth, i32, 0]
+      - decl: [start, i32, -1]
+      - decl: [done, i32, 0]
+      - while:
+          condition: { and: [{ lt: [pos, text.len] }, { eq: [done, 0] }] }
+          body:
+            - decl: [one, string, { call: [text.substr, pos, 1] }]
+            - if:
+                condition: { eq: [one, "\""] }
+                then:
+                  - set: [pos, { call: [hypno.frame.string_end, text, { +: [pos, 1] }] }]
+                else:
+                  - if:
+                      condition: { eq: [one, "{"] }
+                      then:
+                        - if: { condition: { eq: [depth, 0] }, then: [{ set: [start, pos] }] }
+                        - set: [depth, { +: [depth, 1] }]
+                  - if:
+                      condition: { eq: [one, "}"] }
+                      then:
+                        - set: [depth, { -: [depth, 1] }]
+                        - if: { condition: { eq: [depth, 0] }, then: [{ call: [out.push, { call: [text.substr, start, { +: [{ -: [pos, start] }, 1] }] }] }] }
+                  - if: { condition: { and: [{ eq: [one, "]"] }, { eq: [depth, 0] }] }, then: [{ set: [done, 1] }] }
+            - set: [pos, { +: [pos, 1] }]
+      - return: [out]
+
+# Bytes of base64 `data` (0..255 each).
+- def:
+    name: unbase64
+    args: [[data, string]]
+    return: list<i32>
+    body:
+      - decl: [alphabet, string, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"]
+      - decl: [out, list<i32>, []]
+      - decl: [acc, i32, 0]
+      - decl: [bits, i32, 0]
+      - decl: [pos, i32, 0]
+      - while:
+          condition: { lt: [pos, data.len] }
+          body:
+            - decl: [val, i32, { call: [alphabet.index_of, { call: [data.substr, pos, 1] }] }]
+            - if:
+                condition: { ge: [val, 0] }
+                then:
+                  - set: [acc, { +: [{ "*": [{ "%": [acc, 65536] }, 64] }, val] }]
+                  - set: [bits, { +: [bits, 6] }]
+                  - if:
+                      condition: { ge: [bits, 8] }
+                      then:
+                        - set: [bits, { -: [bits, 8] }]
+                        - decl: [shift, i32, { call: [hypno.frame.power2, bits] }]
+                        - call: [out.push, { "%": [{ /: [acc, shift] }, 256] }]
+            - set: [pos, { +: [pos, 1] }]
+      - return: [out]
+
+- def:
+    name: power2
+    args: [[exp, i32]]
+    return: i32
+    body:
+      - decl: [out, i32, 1]
+      - decl: [num, i32, 0]
+      - while:
+          condition: { lt: [num, exp] }
+          body:
+            - set: [out, { "*": [out, 2] }]
+            - set: [num, { +: [num, 1] }]
+      - return: [out]

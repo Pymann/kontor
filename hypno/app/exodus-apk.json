@@ -1,0 +1,7 @@
+{
+    "$schema": "exodus.project.config-1.0",
+    "extends": "exodus-web.json",
+    "version": "0.1.0",
+    "pre_linkage": "tools/hooks/android_toolchain.aiml",
+    "post_linkage": "tools/hooks/apk.aiml"
+}

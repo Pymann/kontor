@@ -1,0 +1,8 @@
+# written by tools/hooks/apk.aiml on every build
+/app/src/main/assets/web/
+/app/src/main/res/raw/
+/app/src/main/res/xml/network_security_config.xml
+/app/build/
+/build/
+/.gradle/
+/local.properties

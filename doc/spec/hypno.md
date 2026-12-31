@@ -1,8 +1,10 @@
 # Hypno — target architecture
 
 Status: draft, 2026-12-31. Target architecture. Built: the machine agent
-`hypnod` (stage 1, §Agent protocol) and Kontor's interface (stage 2,
-§Kontor interface). Not built: the operator app, the desktop, separate relays.
+`hypnod` (stage 1, §Agent protocol), Kontor's interface (stage 2,
+§Kontor interface) and the operator app with the terminal (stage 3,
+§Operator app; not yet tried on a phone). Not built: the desktop, separate
+relays.
 
 ## Goal
 
@@ -296,6 +298,10 @@ agent, HY-02/HY-03) or `operator`. The rules the tests check:
   ends them with reason `lost`.
 - **HK-08 Only the owner.** `term.in`, `term.resize`, `term.close` reach a
   session only from the operator connection that opened it.
+- **HK-12 Typed text.** `term.in` may carry `"text"` (a JSON string)
+  instead of `"d"` (base64); Kontor encodes it and the agent always gets
+  `d`. The web runtime has no byte functions, so the operator app sends
+  `text`.
 - **HK-09 Revoking.** `POST /api/v1/hypno/machines/<id>/revoke` needs
   `admin`: the registry marks the machine revoked, its sessions end, an
   online agent gets `revoke` (and stops, HY-11).
@@ -310,6 +316,51 @@ agent, HY-02/HY-03) or `operator`. The rules the tests check:
 One thread serves the Hypno port. It polls every connection without
 waiting, under Kontor's lock, so a long request elsewhere (a large upload
 being repacked) delays terminal traffic for that time.
+
+## Operator app (stage 3)
+
+`hypno/app/`: one aiml program, built as wasm for the browser
+(`exodus-web.json`) and packed into an Android APK (`exodus-apk.json`).
+It uses no json, bytes or base64 builtins, since the wasm runtime has
+none: frames are read by `lib/frame.aiml`.
+
+- **HA-01 Screen.** `lib/vt.aiml` is a VT100/xterm subset: UTF-8, wrapping,
+  tabs, cursor moves, erase and insert, scroll regions, 16, 256 and true
+  colours (mapped to 256), bold, reverse, underline, the alternate screen
+  and application cursor keys. Characters outside 32..255 are shown as a
+  close ASCII sign or `?` (the font covers Latin-1).
+- **HA-02 History.** 1000 lines that scrolled off the main screen; a drag
+  or the wheel scrolls back, new output jumps to the bottom.
+- **HA-03 Answers.** Cursor reports (DSR) and device attributes (DA) go
+  back to the program on the target.
+- **HA-04 Keys.** Hardware keys and the extra row (Esc, Tab, Strg, arrows,
+  `| ~ / -`) become the usual escape sequences; Strg arms the next letter
+  as a control code. Text goes out JSON-escaped (HK-12).
+- **HA-05 Login.** Server (`host:port` of the Hypno port, `wss://` unless
+  `ws://` is written) and a Kontor token with the right `hypno`; the token
+  is kept on the device only when "Token merken" is chosen.
+- **HA-06 Machines.** The list shows name, online state, host and system
+  and refreshes every 10 s; a tap opens a terminal (1 h) on an online
+  machine that offers one.
+- **HA-07 Size.** The terminal follows the window (and the phone keyboard)
+  and tells the agent the new size; `A-`/`A+` change the font.
+- **HA-08 Phone.** The APK is a WebView shell that loads the web build from
+  its assets; the page asks for the keyboard through
+  `AndroidKeyboard.show()`/`hide()`, a long press pastes. It trusts the
+  system CAs, the CAs installed by the user and, when `HYPNO_CA` names a
+  file at build time, Kontor's own CA. A fixed signing key so updates
+  install over the old app; it stays out of the (public) repo, in
+  `<venv>/hypno-apk/` (`hypno.keystore`, password in `hypno.pass`).
+
+```bash
+# in hypno/app, with the venv's aiml
+aiml build -c exodus-web.json                    # out/hypno_web/
+HYPNO_CA=<kontor-ca.crt> aiml build -c exodus-apk.json   # out/hypno_<code>.apk
+```
+
+Tests: `tests/hypno_vt.aiml` (screen, keys, frames) and the app section of
+`tests/hypno_kontor.aiml` (the app's connection against a real Kontor and
+`hypnod`).
 
 ## Open decisions
 
