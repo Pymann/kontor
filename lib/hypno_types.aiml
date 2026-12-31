@@ -18,7 +18,8 @@
       - [info, string, ""]        # agent: the hello's description fields as JSON members
       - [caps, string, "[]"]
 
-# A terminal session between the operator link `owner` and an agent.
+# A terminal session between the operator link `owner` (0: left, waiting
+# for its operator to come back) and an agent.
 - model:
     name: Sess
     fields:
@@ -26,6 +27,8 @@
       - [machine, string, ""]
       - [owner, i64, 0]
       - [who, string, ""]
+      # when the owner went away (HK-13): 0 while an operator holds it
+      - [left_ms, i64, 0]
 
 # A status request on its way: Kontor's rq to the agent, the operator's rq.
 - model:

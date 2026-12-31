@@ -28,6 +28,12 @@
       # presence (HK-04): an agent silent this long is dropped
       - [silence_ms, i64, 60000, { access: public }]
       - [max_ttl_s, i64, 28800, { access: public }]
+      # HK-13: a session whose operator went away waits this long for it
+      - [linger_ms, i64, 900000, { access: public }]
+      # HK-13: the latest output of each session (sid -> base64 chunks, one
+      # per line), at most tail_max characters, replayed on term.attach
+      - [tails, map<string:string>, null]
+      - [tail_max, i32, 65536, { access: public }]
     methods:
       - def:
           name: dir
@@ -203,9 +209,112 @@
                               - if: { condition: { ge: [aidx, 0] }, then: [{ call: [<.send_at, aidx, "{\"t\":\"term.close\",\"sid\":${sidq}}"] }] }
                         - if: { condition: { neq: [one.owner, owner] }, then: [{ call: [<.send_to, one.owner, "{\"t\":\"term.exit\",\"sid\":${sidq},\"machine\":\"${one.machine}\",\"code\":-1,\"reason\":\"${why}\"}"] }] }
                         - call: [<.audit, "term.end", ",\"sid\":${sidq},\"machine\":\"${one.machine}\",\"who\":${{ call: [kontor.text.json_str, one.who] }},\"reason\":\"${why}\""]
+                        - call: [<.tails.delete, one.sid]
                         - call: [<.sessions.remove, idx]
                       else:
                         - set: [idx, { +: [idx, 1] }]
+
+      # HK-13: the sessions of operator link `lid` wait for it to come back.
+      - def:
+          name: leave_sessions
+          access: public
+          args: [[lid, i64]]
+          body:
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, <.sessions.len] }
+                body:
+                  - decl: [one, kontor.hypno.Sess, { at: [<.sessions, idx] }]
+                  - if:
+                      condition: { eq: [one.owner, lid] }
+                      then:
+                        - set: [one.owner, 0]
+                        - set: [one.left_ms, { call: [time.now] }]
+                        - idx: [<.sessions, idx, one]
+                        - call: [<.audit, "term.left", ",\"sid\":${{ call: [kontor.text.json_str, one.sid] }},\"machine\":\"${one.machine}\""]
+                  - set: [idx, { +: [idx, 1] }]
+
+      # HK-13: ends the sessions that waited longer than linger_ms.
+      - def:
+          name: end_left
+          access: public
+          body:
+            - decl: [now_ms, i64, { call: [time.now] }]
+            - decl: [idx, i32, 0]
+            - while:
+                condition: { lt: [idx, <.sessions.len] }
+                body:
+                  - decl: [one, kontor.hypno.Sess, { at: [<.sessions, idx] }]
+                  - if:
+                      condition: { and: [{ eq: [one.owner, 0] }, { gt: [{ -: [now_ms, one.left_ms] }, <.linger_ms] }] }
+                      then:
+                        - decl: [sidq, string, { call: [kontor.text.json_str, one.sid] }]
+                        - decl: [aidx, i32, { call: [<.agent_at, one.machine] }]
+                        - if: { condition: { ge: [aidx, 0] }, then: [{ call: [<.send_at, aidx, "{\"t\":\"term.close\",\"sid\":${sidq}}"] }] }
+                        - call: [<.audit, "term.end", ",\"sid\":${sidq},\"machine\":\"${one.machine}\",\"who\":${{ call: [kontor.text.json_str, one.who] }},\"reason\":\"abandoned\""]
+                        - call: [<.tails.delete, one.sid]
+                        - call: [<.sessions.remove, idx]
+                      else:
+                        - set: [idx, { +: [idx, 1] }]
+
+      # HK-13: keeps chunk `data` of session `sid` for a later term.attach.
+      - def:
+          name: keep_tail
+          access: public
+          args: [[sid, string], [data, string]]
+          body:
+            - decl: [old, string, ""]
+            - if: { condition: { eq: [{ call: [<.tails.has, sid] }, 1] }, then: [{ set: [old, { call: [<.tails.get, sid] }] }] }
+            - decl: [all, string, "${old}${data}\n"]
+            - while:
+                condition: { gt: [all.len, <.tail_max] }
+                body:
+                  - decl: [cut, i32, { call: [all.index_of, "\n"] }]
+                  - if: { condition: { lt: [cut, 0] }, then: [{ set: [all, ""] }], else: [{ set: [all, { call: [all.substr, { +: [cut, 1] }] }] }] }
+            - call: [<.tails.set, sid, all]
+
+      # HK-13: term.attach {sid} from operator link `idx`: the same user takes
+      # a session up again (also from a second device), hears term.attached
+      # and the kept output.
+      - def:
+          name: attach_for
+          access: public
+          static_off: ["str_cmp"]
+          args: [[idx, i32], [root, ref<json_node>]]
+          body:
+            - decl: [one, kontor.hypno.Link, { at: [<.links, idx] }]
+            - decl: [sid, string, { call: [kontor.hypno.jtext, root, "sid"] }]
+            - decl: [sidq, string, { call: [kontor.text.json_str, sid] }]
+            - decl: [sidx, i32, { call: [<.sess_at, sid, ""] }]
+            - decl: [found, i32, 0]
+            - if: { condition: { ge: [sidx, 0] }, then: [{ set: [found, 1] }] }
+            - decl: [sess, kontor.hypno.Sess]
+            - if: { condition: { eq: [found, 1] }, then: [{ set: [sess, { at: [<.sessions, sidx] }] }] }
+            - if: { condition: { and: [{ eq: [found, 1] }, { neq: [sess.who, one.who] }] }, then: [{ set: [found, 0] }] }
+            - if:
+                condition: { eq: [found, 0] }
+                then:
+                  - call: [<.send_at, idx, "{\"t\":\"term.error\",\"sid\":${sidq},\"reason\":\"gone\"}"]
+                  - return: []
+            - if:
+                condition: { and: [{ gt: [sess.owner, 0] }, { neq: [sess.owner, one.lid] }] }
+                then:
+                  - call: [<.send_to, sess.owner, "{\"t\":\"term.exit\",\"sid\":${sidq},\"machine\":\"${sess.machine}\",\"code\":-1,\"reason\":\"taken\"}"]
+            - set: [sess.owner, one.lid]
+            - set: [sess.left_ms, 0]
+            - idx: [<.sessions, sidx, sess]
+            - call: [<.send_at, idx, "{\"t\":\"term.attached\",\"sid\":${sidq},\"machine\":\"${sess.machine}\"}"]
+            - call: [<.audit, "term.attach", ",\"sid\":${sidq},\"machine\":\"${sess.machine}\",\"who\":${{ call: [kontor.text.json_str, one.who] }}"]
+            - if: { condition: { eq: [{ call: [<.tails.has, sid] }, 0] }, then: [{ return: [] }] }
+            - decl: [kept, string, { call: [<.tails.get, sid] }]
+            - decl: [chunks, list<string>, { call: [kept.split, "\n"] }]
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, chunks.len] }
+                body:
+                  - decl: [chunk, string, { at: [chunks, num] }]
+                  - if: { condition: { gt: [chunk.len, 0] }, then: [{ call: [<.send_at, idx, "{\"t\":\"term.out\",\"sid\":${sidq},\"d\":\"${chunk}\"}"] }] }
+                  - set: [num, { +: [num, 1] }]
 
       # Closes link `idx` and what hangs on it.
       - def:
@@ -225,7 +334,7 @@
             - if:
                 condition: { eq: [one.kind, "operator"] }
                 then:
-                  - call: [<.end_sessions, "", one.lid, "closed", 0]
+                  - call: [<.leave_sessions, one.lid]
 
       # HK-02: an agent's enroll frame with a one-time code.
       - def:
@@ -433,7 +542,9 @@
             - if:
                 condition: { eq: [kind, "term.out"] }
                 then:
-                  - call: [<.send_to, sess.owner, "{\"t\":\"term.out\",\"sid\":${sidq},\"d\":${{ call: [kontor.text.json_str, { call: [kontor.hypno.jtext, root, \"d\"] }] }}}"]
+                  - decl: [data, string, { call: [kontor.hypno.jtext, root, "d"] }]
+                  - call: [<.keep_tail, sid, data]
+                  - if: { condition: { gt: [sess.owner, 0] }, then: [{ call: [<.send_to, sess.owner, "{\"t\":\"term.out\",\"sid\":${sidq},\"d\":${{ call: [kontor.text.json_str, data] }}}"] }] }
             - if:
                 condition: { eq: [kind, "term.opened"] }
                 then:
@@ -446,6 +557,7 @@
                   - decl: [code, i64, { call: [kontor.hypno.jnum, root, "code"] }]
                   - call: [<.send_to, sess.owner, "{\"t\":\"${kind}\",\"sid\":${sidq},\"machine\":\"${one.machine}\",\"code\":${code},\"reason\":${{ call: [kontor.text.json_str, reason] }}}"]
                   - call: [<.audit, kind, ",\"sid\":${sidq},\"machine\":\"${one.machine}\",\"who\":${{ call: [kontor.text.json_str, sess.who] }},\"reason\":${{ call: [kontor.text.json_str, reason] }}"]
+                  - call: [<.tails.delete, sid]
                   - call: [<.sessions.remove, sidx]
 
       # term.open from an operator (HK-07): Kontor picks the sid and the end.
@@ -521,6 +633,7 @@
                   - call: [<.send_at, aidx, "{\"t\":\"status\",\"rq\":${ask.rqn}}"]
                   - return: []
             - if: { condition: { eq: [kind, "term.open"] }, then: [{ call: [<.open_for, idx, root] }, { return: [] }] }
+            - if: { condition: { eq: [kind, "term.attach"] }, then: [{ call: [<.attach_for, idx, root] }, { return: [] }] }
             - if: { condition: { and: [{ neq: [kind, "term.in"] }, { neq: [kind, "term.resize"] }, { neq: [kind, "term.close"] }] }, then: [{ return: [] }] }
             # Only the owner reaches its session (HK-08).
             - decl: [sidx, i32, { call: [<.sess_at, { call: [kontor.hypno.jtext, root, "sid"] }, ""] }]
@@ -646,6 +759,7 @@
                               - call: [<.drop, idx, why]
                             else:
                               - set: [idx, { +: [idx, 1] }]
+            - call: [<.end_left]
             - return: [handled]
 
       # The index of the first link created after `lid` (links stay in the

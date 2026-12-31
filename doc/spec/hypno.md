@@ -294,8 +294,19 @@ agent, HY-02/HY-03) or `operator`. The rules the tests check:
   sends `term.open` with the operator's name as `who` to the agent; offline
   or terminal-less machines give `term.error` `offline` / `denied`.
   `term.opened`, `term.out`, `term.exit`, `term.error` come back to the
-  operator. An operator that leaves ends its sessions; an agent that leaves
-  ends them with reason `lost`.
+  operator. An operator that leaves keeps its sessions for HK-13; an agent
+  that leaves ends them with reason `lost`.
+- **HK-13 Taking a session up again.** A phone drops its connection when
+  the app goes to the background. A session whose operator left waits 15
+  minutes (`linger_ms`), then Kontor closes it (`term.end` reason
+  `abandoned`). Kontor keeps the last 64 KiB of each session's output in
+  memory only. `term.attach {sid}` from an operator of the same user
+  answers `term.attached {sid, machine}` and replays that output; an
+  operator that still held it hears `term.exit` reason `taken`; an unknown
+  or ended sid gives `term.error {sid, reason: "gone"}`. The app keeps
+  the sid in storage (`hypno.sid`), logs in again by itself when the
+  connection broke under an open terminal, and takes the session up after
+  every login, also after a restart; `Ende` closes it for good.
 - **HK-08 Only the owner.** `term.in`, `term.resize`, `term.close` reach a
   session only from the operator connection that opened it.
 - **HK-12 Typed text.** `term.in` may carry `"text"` (a JSON string)

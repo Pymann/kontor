@@ -30,6 +30,10 @@
       - [zoom, f32, 1.0]
       # 1: connect once after start (login link from the QR code)
       - [auto, i32, 0]
+      # the session in storage (hypno.sid), to take up again after a break
+      # or a restart of the app (HK-13)
+      - [saved_sid, string, ""]
+      - [saved_machine, string, ""]
       - [cell_w, f32, 8.0]
       - [cell_h, f32, 16.0]
       - [wide, f32, 0.0]
@@ -79,6 +83,10 @@
             - decl: [kept_token, string, { call: [storage.get, "hypno.token", ""] }]
             - set: [<.server, "${kept_server}"]
             - set: [<.token, "${kept_token}"]
+            - decl: [kept_sid, string, { call: [storage.get, "hypno.sid", ""] }]
+            - decl: [kept_machine, string, { call: [storage.get, "hypno.sid_machine", ""] }]
+            - set: [<.saved_sid, "${kept_sid}"]
+            - set: [<.saved_machine, "${kept_machine}"]
             - if: { condition: { eq: [{ call: [storage.get, "hypno.keep", "1"] }, "0"] }, then: [{ set: [<.keep, 0] }] }
             # set by web/shell.html for a login link from the QR code (HA-09)
             - if: { condition: { eq: [{ call: [storage.delete, "hypno.go"] }, 1] }, then: [{ set: [<.auto, 1] }] }
@@ -194,6 +202,42 @@
             - set: [<.focus, 0]
             - call: [<.want_keyboard, 0]
             - set: [<.list_ms, { call: [time.mono_ms] }]
+            # a terminal from before the break or the last start: back into it
+            - if: { condition: { gt: [<.saved_sid.len, 0] }, then: [{ call: [<.resume, <.saved_sid, <.saved_machine] }] }
+
+      # Into session `sid` on `machine` again (HK-13).
+      - def:
+          name: resume
+          args: [[sid, string], [machine, string]]
+          body:
+            - call: [<.fit]
+            - call: [<.scr.setup, <.scr.cols, <.scr.rows]
+            - set: [<.back, 0]
+            - call: [<.link.attach, sid, machine, <.scr.cols, <.scr.rows]
+            - set: [<.view, 2]
+            - call: [<.want_keyboard, 1]
+
+      # Keeps the running session in storage, forgets an ended one.
+      - def:
+          name: save_session
+          static_off: ["str_cmp"]
+          body:
+            - if: { condition: { eq: [<.link.state, 0] }, then: [{ return }] }
+            - if:
+                condition: { and: [{ gt: [<.link.sid.len, 0] }, { neq: [<.link.sid, <.saved_sid] }] }
+                then:
+                  - set: [<.saved_sid, "${<.link.sid}"]
+                  - set: [<.saved_machine, "${<.link.machine}"]
+                  - call: [storage.set, "hypno.sid", <.saved_sid]
+                  - call: [storage.set, "hypno.sid_machine", <.saved_machine]
+                  - { return }
+            - if:
+                condition: { and: [{ eq: [<.link.sid.len, 0] }, { gt: [<.saved_sid.len, 0] }, { gt: [<.link.ended.len, 0] }] }
+                then:
+                  - set: [<.saved_sid, ""]
+                  - set: [<.saved_machine, ""]
+                  - call: [storage.delete, "hypno.sid"]
+                  - call: [storage.delete, "hypno.sid_machine"]
 
       # Keyboard events for the login view.
       - def:
@@ -297,7 +341,7 @@
             - call: [<.fit]
             - call: [<.scr.setup, <.scr.cols, <.scr.rows]
             - set: [<.back, 0]
-            - call: [<.link.open, machine, <.scr.cols, <.scr.rows, 3600]
+            - call: [<.link.open, machine, <.scr.cols, <.scr.rows, 28800]
             - set: [<.view, 2]
             - call: [<.want_keyboard, 1]
 
@@ -676,6 +720,18 @@
             - call: [gl.clear_all, 0.055, 0.063, 0.078, 1.0]
             - call: [<.link.pump, <.scr, 200]
             # the connection broke: back to the login with the reason
+            - if:
+                condition: { and: [{ eq: [<.view, 2] }, { eq: [<.link.state, 0] }, { gt: [<.link.kept_sid.len, 0] }, { gt: [<.token.len, 0] }] }
+                then:
+                  # the connection broke (the app was in the background):
+                  # log in again and take the same terminal up (HK-13)
+                  - decl: [again_sid, string, "${<.link.kept_sid}"]
+                  - decl: [again_machine, string, "${<.link.kept_machine}"]
+                  - if:
+                      condition: { eq: [{ call: [<.link.login, <.server, <.token] }, 1] }
+                      then:
+                        - call: [<.resume, again_sid, again_machine]
+            - call: [<.save_session]
             - if:
                 condition: { and: [{ gt: [<.view, 0] }, { eq: [<.link.state, 0] }] }
                 then:

@@ -218,6 +218,7 @@
     name: sessions
     static_off: ["str_cmp", "same_arg"]
     args: [[conn, ws_handle], [machine, string], [admin, string]]
+    return: string
     body:
       - print: ["operator"]
       - decl: [opmsg, string, { call: [frame, conn, 10000] }]
@@ -264,10 +265,15 @@
       - call: [ws.send, conn, "{\"t\":\"term.open\",\"machine\":\"m-none\",\"ref\":\"r2\"}"]
       - call: [collect, conn, "term.error", "", 10000]
       - call: [check, "unknown machine", { call: [field, g_last, "reason"] }, "offline"]
-      # A lost operator ends its sessions (HK-07).
+      # A lost operator's session waits for it (HK-13).
       - call: [ws.send, conn, "{\"t\":\"term.open\",\"machine\":\"${machine}\",\"ref\":\"r3\"}"]
+      - call: [collect, conn, "term.opening", "", 10000]
+      - decl: [kept, string, { call: [field, g_last, "sid"] }]
       - call: [collect, conn, "term.opened", "", 10000]
       - call: [check, "second session", { call: [field, g_last, "t"] }, "term.opened"]
+      - call: [type_in, conn, kept, "echo before-$((2+2))\n"]
+      - call: [collect, conn, "none", "before-4", 10000]
+      - return: [kept]
 
 # The screen as text, all rows.
 - def:
@@ -433,14 +439,32 @@
       - call: [check, "writer not an operator", { call: [field, dmsg, "reason"] }, "denied"]
       - call: [ws.close, denied]
       - decl: [conn, ws_handle, { call: [operator, hport, ops] }]
-      - call: [sessions, conn, machine, admin]
+      - decl: [kept, string, { call: [sessions, conn, machine, admin] }]
       - call: [ws.close, conn]
       - decl: [conn2, ws_handle, { call: [operator, hport, ops] }]
       - call: [frame, conn2, 10000]
       - call: [time.sleep_ms, 500]
       - call: [ws.send, conn2, "{\"t\":\"status\",\"machine\":\"${machine}\",\"rq\":\"q3\"}"]
       - call: [collect, conn2, "status", "", 10000]
-      - call: [check, "lost operator ended its session", { call: [field, { call: [field, g_last, "agent"] }, "sessions"] }, "0"]
+      - call: [check, "lost operator's session waits", { call: [field, { call: [field, g_last, "agent"] }, "sessions"] }, "1"]
+      # HK-13: taken up again, with the kept output, and still alive.
+      - call: [ws.send, conn2, "{\"t\":\"term.attach\",\"sid\":\"nope\"}"]
+      - call: [collect, conn2, "term.error", "", 10000]
+      - call: [check, "attach unknown", { call: [field, g_last, "reason"] }, "gone"]
+      - set: [g_out, ""]
+      - call: [ws.send, conn2, "{\"t\":\"term.attach\",\"sid\":\"${kept}\"}"]
+      - call: [collect, conn2, "term.attached", "", 10000]
+      - call: [check, "attached", { call: [field, g_last, "sid"] }, kept]
+      - call: [collect, conn2, "none", "before-4", 5000]
+      - call: [check, "kept output replayed", { call: [holds, g_out, "before-4"] }, "yes"]
+      - call: [type_in, conn2, kept, "echo after-$((3+3))\n"]
+      - call: [collect, conn2, "none", "after-6", 10000]
+      - call: [check, "attached session works", { call: [holds, g_out, "after-6"] }, "yes"]
+      - call: [ws.send, conn2, "{\"t\":\"term.close\",\"sid\":\"${kept}\"}"]
+      - call: [collect, conn2, "term.exit", "", 10000]
+      - call: [ws.send, conn2, "{\"t\":\"status\",\"machine\":\"${machine}\",\"rq\":\"q4\"}"]
+      - call: [collect, conn2, "status", "", 10000]
+      - call: [check, "closed session gone", { call: [field, { call: [field, g_last, "agent"] }, "sessions"] }, "0"]
       - call: [app_link, hport, ops, writer, machine]
       # HK-09: revoking.
       - print: ["revoke"]

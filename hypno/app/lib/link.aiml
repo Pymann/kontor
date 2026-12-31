@@ -51,6 +51,10 @@
       - [until, string, "", { access: public }]
       # why the last session ended ("" while one runs)
       - [ended, string, "", { access: public }]
+      # the session the connection had when it broke, to take up again
+      # with attach (HK-13); "" none
+      - [kept_sid, string, "", { access: public }]
+      - [kept_machine, string, "", { access: public }]
       - [next_ref, i32, 1]
       - [wait_ref, i32, 0]
     methods:
@@ -156,7 +160,12 @@
             - if: { condition: { neq: [<.conn, null] }, then: [{ call: [ws.close, <.conn] }] }
             - set: [<.conn, null]
             - set: [<.state, 0]
-            - if: { condition: { gt: [<.sid.len, 0] }, then: [{ set: [<.ended, "lost"] }] }
+            - if:
+                condition: { gt: [<.sid.len, 0] }
+                then:
+                  - set: [<.ended, "lost"]
+                  - set: [<.kept_sid, "${<.sid}"]
+                  - set: [<.kept_machine, "${<.machine}"]
             - set: [<.sid, ""]
             - set: [<.opened, 0]
             - set: [<.wait_ref, 0]
@@ -193,6 +202,23 @@
             - set: [<.opened, 0]
             - set: [<.ended, ""]
             - call: [<.send, "{\"t\":\"term.open\",\"machine\":${{ call: [hypno.link.quote, machine] }},\"cols\":${cols},\"rows\":${rows},\"ttl_s\":${ttl_s},\"ref\":${<.wait_ref}}"]
+
+      # Takes session `sid` on `machine` up again (HK-13): Kontor answers
+      # term.attached and the kept output, or term.error "gone".
+      - def:
+          name: attach
+          access: public
+          args: [[sid, string], [machine, string], [cols, i32], [rows, i32]]
+          body:
+            - set: [<.wait_ref, 0]
+            - set: [<.machine, machine]
+            - set: [<.sid, sid]
+            - set: [<.opened, 0]
+            - set: [<.ended, ""]
+            - set: [<.kept_sid, ""]
+            - set: [<.kept_machine, ""]
+            - call: [<.send, "{\"t\":\"term.attach\",\"sid\":${{ call: [hypno.link.quote, sid] }}}"]
+            - call: [<.send, "{\"t\":\"term.resize\",\"sid\":${{ call: [hypno.link.quote, sid] }},\"cols\":${cols},\"rows\":${rows}}"]
 
       # Types `escaped` (JSON-escaped text, hypno.keys) into the session.
       - def:
@@ -270,7 +296,7 @@
                   - set: [<.wait_ref, 0]
                   - { return }
             - if: { condition: { or: [{ eq: [sid.len, 0] }, { neq: [sid, <.sid] }] }, then: [{ return }] }
-            - if: { condition: { eq: [kind, "term.opened"] }, then: [{ set: [<.opened, 1] }, { return }] }
+            - if: { condition: { or: [{ eq: [kind, "term.opened"] }, { eq: [kind, "term.attached"] }] }, then: [{ set: [<.opened, 1] }, { return }] }
             - if:
                 condition: { eq: [kind, "term.out"] }
                 then:
