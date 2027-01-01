@@ -7,14 +7,21 @@ pseudo-terminal comes from the C library through aiml's C interface.
 
 ```bash
 aiml build                                   # in this folder: ./hypnod
-hypnod enroll <state-dir> wss://kontor.example:8443 <code> [--name <n>] [--ca <file>] [--allow-terminal]
+hypnod enroll <state-dir> wss://kontor.example:8443 <code> [--name <n>] [--ca <file>] [--allow-terminal] [--allow-desktop]
 hypnod run <state-dir>
 hypnod qr <host:port> <token-file> [--svg <file>]   # login QR code for the phone app
 ```
 
 `<state-dir>/machine.json` holds the machine id and secret (mode 0600),
 `<state-dir>/policy.json` what the machine allows (`terminal`, `shell`,
-`max_sessions`, `max_session_s`). Kontor cannot change the policy.
+`max_sessions`, `max_session_s`, `desktop`). Kontor cannot change the policy.
+
+Desktop (GNOME on Wayland, doc/spec/hypno.md HY-20): with `"desktop": true`
+the agent offers the screen through GNOME's own remote desktop interface
+and `gst-launch-1.0` (GStreamer with pipewiresrc and jpegenc). hypnod must
+run in the user's session (the user unit does). While the screen is locked
+GNOME refuses; the extension "Allow Locked Remote Desktop" lifts that, and
+the app then shows the lock screen.
 
 As a service: `aiml venv install hypnod --path <this folder>`, enroll into
 `<venv>/../hypno-state`, then `aiml venv service install hypnod`. Exit code 3

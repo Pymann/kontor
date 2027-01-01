@@ -1,0 +1,407 @@
+# hypno.deskview — the desktop of a machine in the operator app (doc/spec/
+# hypno.md HA-10 to HA-12): the newest frame as a texture, zoom and pan,
+# and the pointer and keys turned into desk.in for the agent.
+#
+# Phone: a tap clicks, a long press clicks right, dragging with one finger
+# drags with the left button held, two fingers zoom and pan (web/shell.html
+# reports them in storage, the runtime knows one pointer only) and, at
+# normal size, scroll.  Mouse: moves, buttons and the wheel go through.
+
+- namespace: hypno.deskview
+
+- import: "link.aiml"
+- import: "kit.aiml"
+- import: "frame.aiml"
+
+# The X keysym of key `name` (spec/44_0 names), 0 when it has none here.
+- def:
+    name: keysym
+    static_off: ["str_cmp"]
+    args: [[name, string]]
+    return: i32
+    body:
+      - decl: [names, list<string>, ["Enter", "NumEnter", "Backspace", "Tab", "Escape", "Delete", "Home", "Left", "Up", "Right", "Down", "PageUp", "PageDown", "End", "Insert"]]
+      - decl: [syms, list<i32>, [0xff0d, 0xff0d, 0xff08, 0xff09, 0xff1b, 0xffff, 0xff50, 0xff51, 0xff52, 0xff53, 0xff54, 0xff55, 0xff56, 0xff57, 0xff63]]
+      - decl: [num, i32, 0]
+      - while:
+          condition: { lt: [num, names.len] }
+          body:
+            - if: { condition: { eq: [name, { at: [names, num] }] }, then: [{ return: [{ at: [syms, num] }] }] }
+            - set: [num, { +: [num, 1] }]
+      # F1..F12
+      - if:
+          condition: { and: [{ ge: [name.len, 2] }, { le: [name.len, 3] }, { eq: [{ call: [name.index_of, "F"] }, 0] }] }
+          then:
+            - decl: [rest, string, { call: [name.substr, 1] }]
+            - decl: [fnum, i32, { call: [rest.parse_i32] }]
+            - if: { condition: { and: [{ ge: [fnum, 1] }, { le: [fnum, 12] }] }, then: [{ return: [{ +: [0xffbd, fnum] }] }] }
+      # a single letter or digit (with Ctrl or Alt held no text event comes)
+      - if: { condition: { eq: [name.len, 1] }, then: [{ return: [{ call: [hypno.deskview.char_sym, { call: [name.lower] }] }] }] }
+      - return: [0]
+
+# The keysym of one typed character: printable ASCII and Latin-1 are their
+# code, other letters common in German here, else 0.
+- def:
+    name: char_sym
+    static_off: ["str_cmp"]
+    args: [[one, string]]
+    return: i32
+    body:
+      - decl: [tab, string, " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"]
+      - if:
+          condition: { eq: [one.len, 1] }
+          then:
+            - decl: [pos, i32, { call: [tab.index_of, one] }]
+            - if: { condition: { ge: [pos, 0] }, then: [{ return: [{ +: [pos, 32] }] }] }
+      - decl: [extra, list<string>, ["ä", "ö", "ü", "Ä", "Ö", "Ü", "ß", "§", "°", "²", "³", "µ", "´", "€"]]
+      - decl: [syms, list<i32>, [0xe4, 0xf6, 0xfc, 0xc4, 0xd6, 0xdc, 0xdf, 0xa7, 0xb0, 0xb2, 0xb3, 0xb5, 0xb4, 0x20ac]]
+      - decl: [num, i32, 0]
+      - while:
+          condition: { lt: [num, extra.len] }
+          body:
+            - if: { condition: { eq: [one, { at: [extra, num] }] }, then: [{ return: [{ at: [syms, num] }] }] }
+            - set: [num, { +: [num, 1] }]
+      - return: [0]
+
+- class:
+    name: Pad
+    members:
+      - [tex, gl_texture, null]
+      - [tex_w, i32, 0]
+      - [tex_h, i32, 0]
+      - [frames, i32, 0, { access: public }]
+      # 1 = fitted; up to 8
+      - [zoom, f32, 1.0, { access: public }]
+      # the image's offset from the fitted, centred place, in pixels
+      - [pan_x, f32, 0.0]
+      - [pan_y, f32, 0.0]
+      # where the picture was drawn last
+      - [img_x, f32, 0.0]
+      - [img_y, f32, 0.0]
+      - [img_w, f32, 0.0]
+      - [img_h, f32, 0.0]
+      # gesture state: 1 dragging with the button down, 1 long press used
+      - [dragging, i32, 0]
+      - [long_done, i32, 0]
+      - [press_ms, i64, 0]
+      - [last_x, i32, -1]
+      - [last_y, i32, -1]
+      - [scroll_rest, f32, 0.0]
+      # armed modifiers for the next key: Ctrl, Alt, Super, Shift
+      - [ctrl_on, i32, 0, { access: public }]
+      - [alt_on, i32, 0, { access: public }]
+      - [super_on, i32, 0, { access: public }]
+      - [shift_on, i32, 0, { access: public }]
+    methods:
+      # Forgets the picture and the view (a new session).
+      - def:
+          name: reset
+          access: public
+          body:
+            - set: [<.tex, null]
+            - set: [<.tex_w, 0]
+            - set: [<.frames, 0]
+            - set: [<.zoom, 1.0]
+            - set: [<.pan_x, 0.0]
+            - set: [<.pan_y, 0.0]
+            - set: [<.dragging, 0]
+            - set: [<.last_x, -1]
+
+      # Takes the newest frame from the link into the texture and
+      # acknowledges it.
+      - def:
+          name: take
+          access: public
+          args: [[link, ref<hypno.link.Link>]]
+          body:
+            - if: { condition: { eq: [link.desk_frame.len, 0] }, then: [{ return }] }
+            - decl: [jpeg, buffer<u8>, { call: [hypno.frame.b64_buffer, link.desk_frame] }]
+            - set: [link.desk_frame, ""]
+            - decl: [made, gl_texture, { call: [gl.decode_texture, jpeg] }]
+            - if:
+                condition: { peq: [made, null] }
+                then:
+                  - call: [link.desk_ack, link.desk_n]
+                  - { return }
+            - set: [<.tex_w, made.width]
+            - set: [<.tex_h, made.height]
+            - set: [<.tex, made]
+            - set: [<.frames, { +: [<.frames, 1] }]
+            - call: [link.desk_ack, link.desk_n]
+
+      # Keeps the picture covering the area when it is larger than it.
+      - def:
+          name: clamp_pan
+          args: [[area, vec4], [fit_w, f32], [fit_h, f32]]
+          body:
+            - decl: [room_x, f32, { /: [{ -: [{ "*": [fit_w, <.zoom] }, area.z] }, 2.0] }]
+            - decl: [room_y, f32, { /: [{ -: [{ "*": [fit_h, <.zoom] }, area.w] }, 2.0] }]
+            - if: { condition: { lt: [room_x, 0.0] }, then: [{ set: [room_x, 0.0] }] }
+            - if: { condition: { lt: [room_y, 0.0] }, then: [{ set: [room_y, 0.0] }] }
+            - if: { condition: { gt: [<.pan_x, room_x] }, then: [{ set: [<.pan_x, room_x] }] }
+            - if: { condition: { lt: [<.pan_x, { -: [0.0, room_x] }] }, then: [{ set: [<.pan_x, { -: [0.0, room_x] }] }] }
+            - if: { condition: { gt: [<.pan_y, room_y] }, then: [{ set: [<.pan_y, room_y] }] }
+            - if: { condition: { lt: [<.pan_y, { -: [0.0, room_y] }] }, then: [{ set: [<.pan_y, { -: [0.0, room_y] }] }] }
+
+      # Zooms by `factor` keeping the point (at_x, at_y) where it is.
+      - def:
+          name: zoom_at
+          access: public
+          args: [[factor, f32], [at_x, f32], [at_y, f32], [area, vec4]]
+          body:
+            - decl: [old, f32, <.zoom]
+            - decl: [want, f32, { "*": [old, factor] }]
+            - if: { condition: { lt: [want, 1.0] }, then: [{ set: [want, 1.0] }] }
+            - if: { condition: { gt: [want, 8.0] }, then: [{ set: [want, 8.0] }] }
+            - decl: [mid_x, f32, { +: [area.x, { /: [area.z, 2.0] }] }]
+            - decl: [mid_y, f32, { +: [area.y, { /: [area.w, 2.0] }] }]
+            # the point relative to the picture's centre scales with the zoom
+            - decl: [rel_x, f32, { -: [at_x, { +: [mid_x, <.pan_x] }] }]
+            - decl: [rel_y, f32, { -: [at_y, { +: [mid_y, <.pan_y] }] }]
+            - decl: [ratio, f32, { /: [want, old] }]
+            - set: [<.pan_x, { -: [{ -: [at_x, mid_x] }, { "*": [rel_x, ratio] }] }]
+            - set: [<.pan_y, { -: [{ -: [at_y, mid_y] }, { "*": [rel_y, ratio] }] }]
+            - set: [<.zoom, want]
+
+      # The remote position (0..10000) of screen point (at_x, at_y); -1
+      # outside the picture.
+      - def:
+          name: remote_x
+          args: [[at_x, f32]]
+          return: i32
+          body:
+            - if: { condition: { le: [<.img_w, 0.0] }, then: [{ return: [-1] }] }
+            - decl: [rel, f32, { /: [{ -: [at_x, <.img_x] }, <.img_w] }]
+            - if: { condition: { or: [{ lt: [rel, 0.0] }, { gt: [rel, 1.0] }] }, then: [{ return: [-1] }] }
+            - return: [{ cast: [{ "*": [rel, 10000.0] }, i32] }]
+
+      - def:
+          name: remote_y
+          args: [[at_y, f32]]
+          return: i32
+          body:
+            - if: { condition: { le: [<.img_h, 0.0] }, then: [{ return: [-1] }] }
+            - decl: [rel, f32, { /: [{ -: [at_y, <.img_y] }, <.img_h] }]
+            - if: { condition: { or: [{ lt: [rel, 0.0] }, { gt: [rel, 1.0] }] }, then: [{ return: [-1] }] }
+            - return: [{ cast: [{ "*": [rel, 10000.0] }, i32] }]
+
+      # Moves the remote pointer to screen point (at_x, at_y); 1 when it is
+      # on the picture.
+      - def:
+          name: point
+          args: [[link, ref<hypno.link.Link>], [at_x, f32], [at_y, f32]]
+          return: i32
+          body:
+            - decl: [rem_x, i32, { call: [<.remote_x, at_x] }]
+            - decl: [rem_y, i32, { call: [<.remote_y, at_y] }]
+            - if: { condition: { or: [{ lt: [rem_x, 0] }, { lt: [rem_y, 0] }] }, then: [{ return: [0] }] }
+            - if: { condition: { and: [{ eq: [rem_x, <.last_x] }, { eq: [rem_y, <.last_y] }] }, then: [{ return: [1] }] }
+            - set: [<.last_x, rem_x]
+            - set: [<.last_y, rem_y]
+            - call: [link.desk_in, "move", rem_x, rem_y, 0, 0]
+            - return: [1]
+
+      - def:
+          name: click
+          args: [[link, ref<hypno.link.Link>], [code, i32]]
+          body:
+            - call: [link.desk_in, "btn", 0, 0, code, 1]
+            - call: [link.desk_in, "btn", 0, 0, code, 0]
+
+      # Sends key `sym` with the armed modifiers, then disarms them.
+      - def:
+          name: press_key
+          access: public
+          args: [[link, ref<hypno.link.Link>], [sym, i32]]
+          body:
+            - if: { condition: { le: [sym, 0] }, then: [{ return }] }
+            - decl: [mods, list<i32>, []]
+            - if: { condition: { or: [{ eq: [<.ctrl_on, 1] }, { call: [input.key_down, "Ctrl"] }] }, then: [{ call: [mods.push, 0xffe3] }] }
+            - if: { condition: { or: [{ eq: [<.alt_on, 1] }, { call: [input.key_down, "Alt"] }] }, then: [{ call: [mods.push, 0xffe9] }] }
+            - if: { condition: { eq: [<.super_on, 1] }, then: [{ call: [mods.push, 0xffeb] }] }
+            - if: { condition: { eq: [<.shift_on, 1] }, then: [{ call: [mods.push, 0xffe1] }] }
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, mods.len] }
+                body:
+                  - call: [link.desk_in, "key", 0, 0, { at: [mods, num] }, 1]
+                  - set: [num, { +: [num, 1] }]
+            - call: [link.desk_in, "key", 0, 0, sym, 1]
+            - call: [link.desk_in, "key", 0, 0, sym, 0]
+            - set: [num, { -: [mods.len, 1] }]
+            - while:
+                condition: { ge: [num, 0] }
+                body:
+                  - call: [link.desk_in, "key", 0, 0, { at: [mods, num] }, 0]
+                  - set: [num, { -: [num, 1] }]
+            - set: [<.ctrl_on, 0]
+            - set: [<.alt_on, 0]
+            - set: [<.super_on, 0]
+            - set: [<.shift_on, 0]
+
+      # Key and text events of this frame.
+      - def:
+          name: keys
+          access: public
+          static_off: ["str_cmp"]
+          args: [[link, ref<hypno.link.Link>]]
+          body:
+            - while:
+                condition: { call: [input.has_event] }
+                body:
+                  - decl: [evt, input_event, { call: [input.next_event] }]
+                  - decl: [held, i32, 0]
+                  - if: { condition: { or: [{ call: [input.key_down, "Ctrl"] }, { call: [input.key_down, "Alt"] }] }, then: [{ set: [held, 1] }] }
+                  - if:
+                      condition: { and: [{ eq: [evt.type, "text"] }, { eq: [held, 0] }] }
+                      then:
+                        - decl: [text, string, evt.char_]
+                        - decl: [sym, i32, { call: [hypno.deskview.char_sym, text] }]
+                        # an armed Ctrl/Alt/Super wants the plain letter
+                        - if: { condition: { and: [{ gt: [sym, 64] }, { lt: [sym, 91] }, { or: [{ eq: [<.ctrl_on, 1] }, { eq: [<.alt_on, 1] }, { eq: [<.super_on, 1] }] }] }, then: [{ set: [sym, { +: [sym, 32] }] }] }
+                        - call: [<.press_key, link, sym]
+                  - if:
+                      condition: { or: [{ eq: [evt.type, "key_down"] }, { eq: [evt.type, "key_repeat"] }] }
+                      then:
+                        - decl: [sym, i32, 0]
+                        - decl: [name, string, evt.key]
+                        # letters and digits come as text, unless Ctrl or Alt is held
+                        - if: { condition: { or: [{ gt: [name.len, 1] }, { eq: [held, 1] }] }, then: [{ set: [sym, { call: [hypno.deskview.keysym, name] }] }] }
+                        - if: { condition: { gt: [sym, 0] }, then: [{ call: [<.press_key, link, sym] }] }
+
+      # Two fingers from web/shell.html: "scale mid_x mid_y move_x move_y"
+      # since the last read, in device pixels.  Zoomed they pan the
+      # picture; at normal size moving them up and down scrolls.
+      - def:
+          name: fingers
+          args: [[link, ref<hypno.link.Link>], [area, vec4], [fit_w, f32], [fit_h, f32]]
+          body:
+            - decl: [told, string, { call: [storage.get, "hypno.pinch", ""] }]
+            - if: { condition: { eq: [told.len, 0] }, then: [{ return }] }
+            - decl: [copy, string, "${told}"]
+            - call: [storage.delete, "hypno.pinch"]
+            - decl: [parts, list<string>, { call: [copy.split, " "] }]
+            - if: { condition: { lt: [parts.len, 5] }, then: [{ return }] }
+            - decl: [nums, list<f32>, []]
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, 5] }
+                body:
+                  - decl: [part, string, { at: [parts, num] }]
+                  - call: [nums.push, { call: [part.parse_f32] }]
+                  - set: [num, { +: [num, 1] }]
+            - decl: [scale, f32, { at: [nums, 0] }]
+            - decl: [move_y, f32, { at: [nums, 4] }]
+            - if: { condition: { or: [{ lt: [scale, 0.2] }, { gt: [scale, 5.0] }] }, then: [{ set: [scale, 1.0] }] }
+            - decl: [was, f32, <.zoom]
+            - if: { condition: { or: [{ lt: [scale, 0.99] }, { gt: [scale, 1.01] }] }, then: [{ call: [<.zoom_at, scale, { at: [nums, 1] }, { at: [nums, 2] }, area] }] }
+            - if:
+                condition: { and: [{ le: [was, 1.0] }, { le: [<.zoom, 1.0] }] }
+                then:
+                  # fingers up: the page goes down
+                  - set: [<.scroll_rest, { -: [<.scroll_rest, move_y] }]
+                  - decl: [notch, f32, { "*": [area.w, 0.06] }]
+                  - decl: [steps, i32, 0]
+                  - while:
+                      condition: { gt: [<.scroll_rest, notch] }
+                      body:
+                        - set: [<.scroll_rest, { -: [<.scroll_rest, notch] }]
+                        - set: [steps, { +: [steps, 1] }]
+                  - while:
+                      condition: { lt: [<.scroll_rest, { -: [0.0, notch] }] }
+                      body:
+                        - set: [<.scroll_rest, { +: [<.scroll_rest, notch] }]
+                        - set: [steps, { -: [steps, 1] }]
+                  - if: { condition: { neq: [steps, 0] }, then: [{ call: [link.desk_in, "scroll", 0, 0, steps, 0] }] }
+                else:
+                  - set: [<.pan_x, { +: [<.pan_x, { at: [nums, 3] }] }]
+                  - set: [<.pan_y, { +: [<.pan_y, move_y] }]
+            - call: [<.clamp_pan, area, fit_w, fit_h]
+
+      # One finger or the mouse on the picture.
+      - def:
+          name: pointer
+          args: [[link, ref<hypno.link.Link>], [pnt, ref<hypno.kit.Pointer>], [area, vec4], [mobile, i32]]
+          body:
+            - if:
+                condition: { eq: [mobile, 0] }
+                then:
+                  # the mouse: where it is, its buttons, the wheel
+                  - if: { condition: { eq: [{ call: [pnt.inside, area, pnt.pos_x, pnt.pos_y] }, 0] }, then: [{ return }] }
+                  - call: [<.point, link, pnt.pos_x, pnt.pos_y]
+                  - decl: [btn, i32, 0]
+                  - while:
+                      condition: { lt: [btn, 3] }
+                      body:
+                        # aiml numbers 0 left, 1 right, 2 middle; evdev 272, 273, 274
+                        - if: { condition: { call: [input.mouse_pressed, btn] }, then: [{ call: [link.desk_in, "btn", 0, 0, { +: [272, btn] }, 1] }] }
+                        - if: { condition: { call: [input.mouse_released, btn] }, then: [{ call: [link.desk_in, "btn", 0, 0, { +: [272, btn] }, 0] }] }
+                        - set: [btn, { +: [btn, 1] }]
+                  - decl: [wheel, vec2, { call: [input.mouse_scroll] }]
+                  - if: { condition: { gt: [wheel.y, 0.0] }, then: [{ call: [link.desk_in, "scroll", 0, 0, -1, 0] }] }
+                  - if: { condition: { lt: [wheel.y, 0.0] }, then: [{ call: [link.desk_in, "scroll", 0, 0, 1, 0] }] }
+                  - { return }
+            - if:
+                condition: { eq: [pnt.pressed, 1] }
+                then:
+                  - set: [<.press_ms, { call: [time.mono_ms] }]
+                  - set: [<.long_done, 0]
+                  - set: [<.dragging, 0]
+            - if: { condition: { eq: [{ call: [pnt.inside, area, pnt.press_x, pnt.press_y] }, 0] }, then: [{ return }] }
+            # a press taken away (a second finger): let go of the button
+            - if:
+                condition: { and: [{ eq: [<.dragging, 1] }, { call: [input.mouse_cancelled, 0] }] }
+                then:
+                  - call: [link.desk_in, "btn", 0, 0, 272, 0]
+                  - set: [<.dragging, 0]
+                  - { return }
+            - if:
+                condition: { and: [{ eq: [pnt.down, 1] }, { eq: [<.dragging, 0] }, { eq: [<.long_done, 0] }] }
+                then:
+                  - if:
+                      condition: { gt: [pnt.moved, pnt.slop] }
+                      then:
+                        - if: { condition: { eq: [{ call: [<.point, link, pnt.press_x, pnt.press_y] }, 1] }, then: [{ call: [link.desk_in, "btn", 0, 0, 272, 1] }, { set: [<.dragging, 1] }] }
+                      else:
+                        - if:
+                            condition: { gt: [{ -: [{ call: [time.mono_ms] }, <.press_ms] }, 550] }
+                            then:
+                              - set: [<.long_done, 1]
+                              - if: { condition: { eq: [{ call: [<.point, link, pnt.press_x, pnt.press_y] }, 1] }, then: [{ call: [<.click, link, 273] }] }
+            - if: { condition: { and: [{ eq: [pnt.down, 1] }, { eq: [<.dragging, 1] }] }, then: [{ call: [<.point, link, pnt.pos_x, pnt.pos_y] }] }
+            - if:
+                condition: { eq: [pnt.released, 1] }
+                then:
+                  - if:
+                      condition: { eq: [<.dragging, 1] }
+                      then:
+                        - call: [<.point, link, pnt.pos_x, pnt.pos_y]
+                        - call: [link.desk_in, "btn", 0, 0, 272, 0]
+                        - set: [<.dragging, 0]
+                      else:
+                        - if:
+                            condition: { and: [{ eq: [<.long_done, 0] }, { le: [pnt.moved, pnt.slop] }] }
+                            then:
+                              - if: { condition: { eq: [{ call: [<.point, link, pnt.press_x, pnt.press_y] }, 1] }, then: [{ call: [<.click, link, 272] }] }
+
+      # Draws the picture into `area` and handles the pointer there.
+      - def:
+          name: draw
+          access: public
+          args: [[link, ref<hypno.link.Link>], [pnt, ref<hypno.kit.Pointer>], [area, vec4], [mobile, i32]]
+          body:
+            - call: [<.take, link]
+            - if: { condition: { or: [{ peq: [<.tex, null] }, { le: [<.tex_w, 0] }, { le: [<.tex_h, 0] }] }, then: [{ return }] }
+            - decl: [fit, f32, { /: [area.z, { cast: [<.tex_w, f32] }] }]
+            - decl: [fit_h, f32, { /: [area.w, { cast: [<.tex_h, f32] }] }]
+            - if: { condition: { lt: [fit_h, fit] }, then: [{ set: [fit, fit_h] }] }
+            - decl: [base_w, f32, { "*": [{ cast: [<.tex_w, f32] }, fit] }]
+            - decl: [base_h, f32, { "*": [{ cast: [<.tex_h, f32] }, fit] }]
+            - call: [<.fingers, link, area, base_w, base_h]
+            - call: [<.clamp_pan, area, base_w, base_h]
+            - set: [<.img_w, { "*": [base_w, <.zoom] }]
+            - set: [<.img_h, { "*": [base_h, <.zoom] }]
+            - set: [<.img_x, { +: [{ +: [area.x, { /: [{ -: [area.z, <.img_w] }, 2.0] }] }, <.pan_x] }]
+            - set: [<.img_y, { +: [{ +: [area.y, { /: [{ -: [area.w, <.img_h] }, 2.0] }] }, <.pan_y] }]
+            - call: [ui.draw_image, <.img_x, <.img_y, <.img_w, <.img_h, <.tex]
+            - call: [<.pointer, link, pnt, area, mobile]

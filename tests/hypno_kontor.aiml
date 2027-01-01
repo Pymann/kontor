@@ -275,6 +275,46 @@
       - call: [collect, conn, "none", "before-4", 10000]
       - return: [kept]
 
+# HK-14: the desktop.  Only with HYPNO_TEST_DESKTOP=1, where the session
+# bus has GNOME's remote desktop (a headless gnome-shell will do); else the
+# machine offers none and a desk.open is refused.
+- def:
+    name: desktop
+    static_off: ["str_cmp", "same_arg"]
+    args: [[conn, ws_handle], [machine, string], [have, i32]]
+    body:
+      - print: ["desktop"]
+      - call: [ws.send, conn, "{\"t\":\"desk.open\",\"machine\":\"${machine}\",\"w\":640,\"fps\":5,\"q\":50,\"ttl_s\":120,\"ref\":\"d1\"}"]
+      - if:
+          condition: { eq: [have, 0] }
+          then:
+            - call: [collect, conn, "desk.error", "", 10000]
+            - call: [check, "no desktop, no desk", { call: [field, g_last, "reason"] }, "denied"]
+            - return: []
+      - call: [collect, conn, "desk.opening", "", 10000]
+      - call: [check, "desk opening ref", { call: [field, g_last, "ref"] }, "d1"]
+      - decl: [sid, string, { call: [field, g_last, "sid"] }]
+      - call: [collect, conn, "desk.opened", "", 15000]
+      - call: [check, "desk opened", { call: [field, g_last, "sid"] }, sid]
+      - call: [check, "desk frame width", { call: [field, g_last, "fw"] }, "640"]
+      - call: [collect, conn, "desk.frame", "", 10000]
+      - call: [check, "first frame", { call: [field, g_last, "n"] }, "1"]
+      - decl: [jpeg, string, { call: [field, g_last, "d"] }]
+      - call: [check, "frame is a jpeg", { call: [holds, { call: [jpeg.substr, 0, 4] }, "/9j/"] }, "yes"]
+      # without an ack at most two frames come
+      - call: [ws.send, conn, "{\"t\":\"desk.in\",\"sid\":\"${sid}\",\"k\":\"move\",\"x\":5000,\"y\":5000}"]
+      - call: [collect, conn, "desk.frame", "", 5000]
+      - call: [ws.send, conn, "{\"t\":\"desk.in\",\"sid\":\"${sid}\",\"k\":\"move\",\"x\":2000,\"y\":3000}"]
+      - call: [collect, conn, "desk.frame", "", 2500]
+      - call: [check, "no third frame unacked", g_last, ""]
+      - call: [ws.send, conn, "{\"t\":\"desk.ack\",\"sid\":\"${sid}\",\"n\":2}"]
+      - call: [ws.send, conn, "{\"t\":\"desk.in\",\"sid\":\"${sid}\",\"k\":\"move\",\"x\":6000,\"y\":4000}"]
+      - call: [collect, conn, "desk.frame", "", 5000]
+      - call: [check, "frames after ack", { call: [field, g_last, "n"] }, "3"]
+      - call: [ws.send, conn, "{\"t\":\"desk.close\",\"sid\":\"${sid}\"}"]
+      - call: [collect, conn, "desk.exit", "", 10000]
+      - call: [check, "desk closed", { call: [field, g_last, "reason"] }, "closed"]
+
 # The screen as text, all rows.
 - def:
     name: screen_text
@@ -316,7 +356,7 @@
 # HA-05: the app's link logs in, lists, opens a terminal, types, hangs up.
 - def:
     name: app_link
-    static_off: ["str_cmp"]
+    static_off: ["str_cmp", "same_arg"]
     args: [[hport, i32], [ops, string], [writer, string], [machine, string]]
     body:
       - print: ["app link"]
@@ -415,7 +455,7 @@
       - print: ["enroll"]
       - decl: [kontor_url, string, "ws://127.0.0.1:${hport}"]
       - decl: [state, string, "${g_work}/state"]
-      - decl: [eargs, list<string>, ["enroll", state, kontor_url, code, "--name", "box", "--allow-terminal"]]
+      - decl: [eargs, list<string>, ["enroll", state, kontor_url, code, "--name", "box", "--allow-terminal", "--allow-desktop"]]
       - call: [check, "hypnod enrolled", { call: [wait_exit, { call: [hypnod, eargs, "enroll"] }] }, "0"]
       - decl: [machine, string, { call: [field, { call: [io.read_file, "${state}/machine.json"] }, "machine"] }]
       - call: [check, "machine id", { call: [holds, machine, "m-"] }, "yes"]
@@ -425,13 +465,18 @@
       - call: [check, "registry has no secret", { call: [holds, mreg, { call: [field, { call: [io.read_file, "${state}/machine.json"] }, "secret"] }] }, "no"]
       # HK-03, HK-04: presence.
       - print: ["presence"]
+      # the agent sees no desktop unless the test brings one (HK-14)
+      - decl: [have_desk, i32, { call: [setting, "HYPNO_TEST_DESKTOP", "0"] }]
+      - if: { condition: { eq: [have_desk, 0] }, then: [{ call: [sys.setenv, "DBUS_SESSION_BUS_ADDRESS", "unix:path=${g_work}/no-bus"] }] }
       - decl: [rargs, list<string>, ["run", state]]
       - decl: [agent, process, { call: [hypnod, rargs, "run"] }]
       - decl: [listed, string, { call: [wait_online, ops, "true"] }]
       - call: [check, "online", { call: [first, listed, "online"] }, "true"]
       - call: [check, "listed id", { call: [first, listed, "id"] }, machine]
       - call: [check, "listed name", { call: [first, listed, "name"] }, "box"]
-      - call: [check, "listed caps", { call: [first, listed, "caps"] }, "[\"status\",\"terminal\"]"]
+      - decl: [want_caps, string, "[\"status\",\"terminal\"]"]
+      - if: { condition: { eq: [have_desk, 1] }, then: [{ set: [want_caps, "[\"status\",\"terminal\",\"desktop\"]"] }] }
+      - call: [check, "listed caps", { call: [first, listed, "caps"] }, want_caps]
       - call: [check, "listed os", { call: [holds, { call: [first, listed, "os"] }, "linux"] }, "yes"]
       # HK-06: operators.
       - decl: [denied, ws_handle, { call: [operator, hport, writer] }]
@@ -440,6 +485,7 @@
       - call: [ws.close, denied]
       - decl: [conn, ws_handle, { call: [operator, hport, ops] }]
       - decl: [kept, string, { call: [sessions, conn, machine, admin] }]
+      - call: [desktop, conn, machine, have_desk]
       - call: [ws.close, conn]
       - decl: [conn2, ws_handle, { call: [operator, hport, ops] }]
       - call: [frame, conn2, 10000]

@@ -147,6 +147,36 @@
         window.addEventListener('touchcancel', cancel, { capture: true, passive: true });
       }
     })();
+    // Two fingers (doc/spec/hypno.md HA-11): the runtime knows one pointer
+    // only, so the page adds up zoom and movement of two fingers in
+    // localStorage 'hypno.pinch' ("scale mid_x mid_y move_x move_y", device
+    // pixels) until the app reads and deletes it.
+    (function () {
+      var last = null;
+      function pair(ev) {
+        var a = ev.touches[0], b = ev.touches[1], r = window.devicePixelRatio || 1;
+        return { x: (a.clientX + b.clientX) / 2 * r, y: (a.clientY + b.clientY) / 2 * r,
+                 d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) };
+      }
+      function add(now) {
+        var s = 1, mx = now.x, my = now.y, dx = 0, dy = 0;
+        try {
+          var old = localStorage.getItem('hypno.pinch');
+          if (old) { var p = old.split(' ').map(Number); s = p[0]; dx = p[3]; dy = p[4]; }
+          if (last.d > 10 && now.d > 10) s *= now.d / last.d;
+          dx += now.x - last.x; dy += now.y - last.y;
+          localStorage.setItem('hypno.pinch', [s.toFixed(4), mx.toFixed(1), my.toFixed(1), dx.toFixed(1), dy.toFixed(1)].join(' '));
+        } catch (e) {}
+      }
+      window.addEventListener('touchstart', function (ev) { last = ev.touches.length === 2 ? pair(ev) : null; }, { capture: true, passive: true });
+      window.addEventListener('touchmove', function (ev) {
+        if (ev.touches.length !== 2) { last = null; return; }
+        var now = pair(ev);
+        if (last) add(now);
+        last = now;
+      }, { capture: true, passive: true });
+      window.addEventListener('touchend', function (ev) { last = ev.touches.length === 2 ? pair(ev) : null; }, { capture: true, passive: true });
+    })();
     var Module = { canvas: document.getElementById('canvas'),
                    print: function (t) { console.log(t); },
                    printErr: function (t) { console.warn(t); } };

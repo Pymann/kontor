@@ -18,6 +18,7 @@
       - [online, i32]
       - [revoked, i32]
       - [terminal, i32]
+      - [desktop, i32]
       - [host, string]
       - [osname, string]
 
@@ -57,6 +58,19 @@
       - [kept_machine, string, "", { access: public }]
       - [next_ref, i32, 1]
       - [wait_ref, i32, 0]
+      # the desktop session (HA-10): "" none; its size, the frames' size,
+      # the newest frame (base64, "" when taken) and its number
+      - [desk_sid, string, "", { access: public }]
+      - [desk_machine, string, "", { access: public }]
+      - [desk_ref, i32, 0]
+      - [desk_opened, i32, 0, { access: public }]
+      - [desk_ended, string, "", { access: public }]
+      - [desk_w, i32, 0, { access: public }]
+      - [desk_h, i32, 0, { access: public }]
+      - [desk_fw, i32, 0, { access: public }]
+      - [desk_fh, i32, 0, { access: public }]
+      - [desk_frame, string, "", { access: public }]
+      - [desk_n, string, "", { access: public }]
     methods:
       # Connects to `server` ("host:port", "wss://host:port" or
       # "ws://host:port") and logs in with `token`.  1 logged in, else 0
@@ -169,6 +183,107 @@
             - set: [<.sid, ""]
             - set: [<.opened, 0]
             - set: [<.wait_ref, 0]
+            - if: { condition: { gt: [<.desk_sid.len, 0] }, then: [{ set: [<.desk_ended, "lost"] }] }
+            - set: [<.desk_sid, ""]
+            - set: [<.desk_opened, 0]
+            - set: [<.desk_ref, 0]
+            - set: [<.desk_frame, ""]
+
+      # Opens the desktop of `machine` (HK-14): frames `wide` pixels wide,
+      # at most `fps` a second, JPEG quality `quality`.
+      - def:
+          name: desk_open
+          access: public
+          args: [[machine, string], [wide, i32], [fps, i32], [quality, i32]]
+          body:
+            - set: [<.desk_ref, <.next_ref]
+            - set: [<.next_ref, { +: [<.next_ref, 1] }]
+            - set: [<.desk_machine, machine]
+            - set: [<.desk_sid, ""]
+            - set: [<.desk_opened, 0]
+            - set: [<.desk_ended, ""]
+            - set: [<.desk_frame, ""]
+            - call: [<.send, "{\"t\":\"desk.open\",\"machine\":${{ call: [hypno.link.quote, machine] }},\"w\":${wide},\"fps\":${fps},\"q\":${quality},\"flip\":1,\"ttl_s\":28800,\"ref\":${<.desk_ref}}"]
+
+      # Input for the desktop (HY-22): `kind` move (x, y in 0..10000), btn
+      # (code, down), scroll (steps in code), key (keysym in code, down).
+      - def:
+          name: desk_in
+          access: public
+          static_off: ["str_cmp"]
+          args: [[kind, string], [pos_x, i32], [pos_y, i32], [code, i32], [down, i32]]
+          body:
+            - if: { condition: { eq: [<.desk_opened, 0] }, then: [{ return }] }
+            - decl: [head, string, "{\"t\":\"desk.in\",\"sid\":\"${<.desk_sid}\",\"k\":\"${kind}\""]
+            - if: { condition: { eq: [kind, "move"] }, then: [{ call: [<.send, "${head},\"x\":${pos_x},\"y\":${pos_y}}"] }] }
+            - if: { condition: { eq: [kind, "btn"] }, then: [{ call: [<.send, "${head},\"b\":${code},\"down\":${down}}"] }] }
+            - if: { condition: { eq: [kind, "scroll"] }, then: [{ call: [<.send, "${head},\"n\":${code}}"] }] }
+            - if: { condition: { eq: [kind, "key"] }, then: [{ call: [<.send, "${head},\"sym\":${code},\"down\":${down}}"] }] }
+
+      # Frame `num` is shown: the agent may send the next.
+      - def:
+          name: desk_ack
+          access: public
+          args: [[num, string]]
+          body:
+            - if: { condition: { eq: [<.desk_sid.len, 0] }, then: [{ return }] }
+            - call: [<.send, "{\"t\":\"desk.ack\",\"sid\":\"${<.desk_sid}\",\"n\":${num}}"]
+
+      - def:
+          name: desk_close
+          access: public
+          body:
+            - if: { condition: { gt: [<.desk_sid.len, 0] }, then: [{ call: [<.send, "{\"t\":\"desk.close\",\"sid\":\"${<.desk_sid}\"}"] }] }
+            - set: [<.desk_sid, ""]
+            - set: [<.desk_opened, 0]
+            - set: [<.desk_frame, ""]
+
+      # A desk.* frame from Kontor.
+      - def:
+          name: on_desk
+          static_off: ["str_cmp"]
+          args: [[kind, string], [msg, string]]
+          body:
+            - if:
+                condition: { eq: [kind, "desk.frame"] }
+                then:
+                  - if: { condition: { neq: [{ call: [hypno.frame.field, msg, "sid"] }, <.desk_sid] }, then: [{ return }] }
+                  - set: [<.desk_n, { call: [hypno.frame.field, msg, "n"] }]
+                  - set: [<.desk_frame, { call: [hypno.frame.tail_string, msg, "d"] }]
+                  - { return }
+            - decl: [sid, string, { call: [hypno.frame.field, msg, "sid"] }]
+            - decl: [mine, i32, 0]
+            - if: { condition: { and: [{ gt: [<.desk_ref, 0] }, { eq: [{ call: [hypno.frame.field, msg, "ref"] }, "${<.desk_ref}"] }] }, then: [{ set: [mine, 1] }] }
+            - if:
+                condition: { eq: [kind, "desk.opening"] }
+                then:
+                  - if: { condition: { eq: [mine, 1] }, then: [{ set: [<.desk_sid, sid] }] }
+                  - { return }
+            - if: { condition: { and: [{ gt: [sid.len, 0] }, { eq: [sid, <.desk_sid] }] }, then: [{ set: [mine, 1] }] }
+            - if: { condition: { eq: [mine, 0] }, then: [{ return }] }
+            - if:
+                condition: { eq: [kind, "desk.opened"] }
+                then:
+                  - decl: [text_w, string, { call: [hypno.frame.field, msg, "w"] }]
+                  - decl: [text_h, string, { call: [hypno.frame.field, msg, "h"] }]
+                  - decl: [text_fw, string, { call: [hypno.frame.field, msg, "fw"] }]
+                  - decl: [text_fh, string, { call: [hypno.frame.field, msg, "fh"] }]
+                  - set: [<.desk_w, { call: [text_w.parse_i32] }]
+                  - set: [<.desk_h, { call: [text_h.parse_i32] }]
+                  - set: [<.desk_fw, { call: [text_fw.parse_i32] }]
+                  - set: [<.desk_fh, { call: [text_fh.parse_i32] }]
+                  - set: [<.desk_opened, 1]
+                  - { return }
+            - if:
+                condition: { or: [{ eq: [kind, "desk.exit"] }, { eq: [kind, "desk.error"] }] }
+                then:
+                  - decl: [why, string, { call: [hypno.frame.field, msg, "reason"] }]
+                  - if: { condition: { eq: [why.len, 0] }, then: [{ set: [why, "?"] }] }
+                  - set: [<.desk_ended, why]
+                  - set: [<.desk_sid, ""]
+                  - set: [<.desk_opened, 0]
+                  - set: [<.desk_ref, 0]
+                  - set: [<.desk_frame, ""]
 
       - def:
           name: send
@@ -267,6 +382,8 @@
                   - if: { condition: { eq: [{ call: [hypno.frame.field, item, "online"] }, "true"] }, then: [{ set: [one.online, 1] }] }
                   - if: { condition: { eq: [{ call: [hypno.frame.field, item, "revoked"] }, "true"] }, then: [{ set: [one.revoked, 1] }] }
                   - if: { condition: { ge: [{ call: [item.index_of, "\"terminal\""] }, 0] }, then: [{ set: [one.terminal, 1] }] }
+                  - set: [one.desktop, 0]
+                  - if: { condition: { ge: [{ call: [item.index_of, "\"desktop\""] }, 0] }, then: [{ set: [one.desktop, 1] }] }
                   - call: [<.machines.push, one]
                   - set: [num, { +: [num, 1] }]
             - set: [<.lists, { +: [<.lists, 1] }]
@@ -279,6 +396,7 @@
           body:
             - decl: [kind, string, { call: [hypno.frame.field, msg, "t"] }]
             - if: { condition: { eq: [kind, "machines"] }, then: [{ call: [<.take_machines, msg] }, { return }] }
+            - if: { condition: { eq: [{ call: [kind.index_of, "desk."] }, 0] }, then: [{ call: [<.on_desk, kind, msg] }, { return }] }
             - decl: [sid, string, { call: [hypno.frame.field, msg, "sid"] }]
             - if:
                 condition: { eq: [kind, "term.opening"] }

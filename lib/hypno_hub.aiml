@@ -206,9 +206,9 @@
                             condition: { eq: [agent_gone, 0] }
                             then:
                               - decl: [aidx, i32, { call: [<.agent_at, one.machine] }]
-                              - if: { condition: { ge: [aidx, 0] }, then: [{ call: [<.send_at, aidx, "{\"t\":\"term.close\",\"sid\":${sidq}}"] }] }
-                        - if: { condition: { neq: [one.owner, owner] }, then: [{ call: [<.send_to, one.owner, "{\"t\":\"term.exit\",\"sid\":${sidq},\"machine\":\"${one.machine}\",\"code\":-1,\"reason\":\"${why}\"}"] }] }
-                        - call: [<.audit, "term.end", ",\"sid\":${sidq},\"machine\":\"${one.machine}\",\"who\":${{ call: [kontor.text.json_str, one.who] }},\"reason\":\"${why}\""]
+                              - if: { condition: { ge: [aidx, 0] }, then: [{ call: [<.send_at, aidx, "{\"t\":\"${one.kind}.close\",\"sid\":${sidq}}"] }] }
+                        - if: { condition: { neq: [one.owner, owner] }, then: [{ call: [<.send_to, one.owner, "{\"t\":\"${one.kind}.exit\",\"sid\":${sidq},\"machine\":\"${one.machine}\",\"code\":-1,\"reason\":\"${why}\"}"] }] }
+                        - call: [<.audit, "${one.kind}.end", ",\"sid\":${sidq},\"machine\":\"${one.machine}\",\"who\":${{ call: [kontor.text.json_str, one.who] }},\"reason\":\"${why}\""]
                         - call: [<.tails.delete, one.sid]
                         - call: [<.sessions.remove, idx]
                       else:
@@ -218,6 +218,7 @@
       - def:
           name: leave_sessions
           access: public
+          static_off: ["str_cmp"]
           args: [[lid, i64]]
           body:
             - decl: [idx, i32, 0]
@@ -230,8 +231,10 @@
                       then:
                         - set: [one.owner, 0]
                         - set: [one.left_ms, { call: [time.now] }]
+                        # HK-14: a desktop does not wait; end_left ends it in this step
+                        - if: { condition: { eq: [one.kind, "desk"] }, then: [{ set: [one.left_ms, 1] }] }
                         - idx: [<.sessions, idx, one]
-                        - call: [<.audit, "term.left", ",\"sid\":${{ call: [kontor.text.json_str, one.sid] }},\"machine\":\"${one.machine}\""]
+                        - call: [<.audit, "${one.kind}.left", ",\"sid\":${{ call: [kontor.text.json_str, one.sid] }},\"machine\":\"${one.machine}\""]
                   - set: [idx, { +: [idx, 1] }]
 
       # HK-13: ends the sessions that waited longer than linger_ms.
@@ -245,13 +248,15 @@
                 condition: { lt: [idx, <.sessions.len] }
                 body:
                   - decl: [one, kontor.hypno.Sess, { at: [<.sessions, idx] }]
+                  - decl: [wait, i64, <.linger_ms]
+                  - if: { condition: { eq: [one.left_ms, 1] }, then: [{ set: [wait, 0] }] }
                   - if:
-                      condition: { and: [{ eq: [one.owner, 0] }, { gt: [{ -: [now_ms, one.left_ms] }, <.linger_ms] }] }
+                      condition: { and: [{ eq: [one.owner, 0] }, { gt: [{ -: [now_ms, one.left_ms] }, wait] }] }
                       then:
                         - decl: [sidq, string, { call: [kontor.text.json_str, one.sid] }]
                         - decl: [aidx, i32, { call: [<.agent_at, one.machine] }]
-                        - if: { condition: { ge: [aidx, 0] }, then: [{ call: [<.send_at, aidx, "{\"t\":\"term.close\",\"sid\":${sidq}}"] }] }
-                        - call: [<.audit, "term.end", ",\"sid\":${sidq},\"machine\":\"${one.machine}\",\"who\":${{ call: [kontor.text.json_str, one.who] }},\"reason\":\"abandoned\""]
+                        - if: { condition: { ge: [aidx, 0] }, then: [{ call: [<.send_at, aidx, "{\"t\":\"${one.kind}.close\",\"sid\":${sidq}}"] }] }
+                        - call: [<.audit, "${one.kind}.end", ",\"sid\":${sidq},\"machine\":\"${one.machine}\",\"who\":${{ call: [kontor.text.json_str, one.who] }},\"reason\":\"abandoned\""]
                         - call: [<.tails.delete, one.sid]
                         - call: [<.sessions.remove, idx]
                       else:
@@ -291,6 +296,7 @@
             - decl: [sess, kontor.hypno.Sess]
             - if: { condition: { eq: [found, 1] }, then: [{ set: [sess, { at: [<.sessions, sidx] }] }] }
             - if: { condition: { and: [{ eq: [found, 1] }, { neq: [sess.who, one.who] }] }, then: [{ set: [found, 0] }] }
+            - if: { condition: { and: [{ eq: [found, 1] }, { neq: [sess.kind, "term"] }] }, then: [{ set: [found, 0] }] }
             - if:
                 condition: { eq: [found, 0] }
                 then:
@@ -533,11 +539,23 @@
                               - return: []
                         - set: [aidx, { +: [aidx, 1] }]
                   - return: []
+            - if:
+                condition: { eq: [kind, "caps"] }
+                then:
+                  # HK-14: the agent found or lost its desktop
+                  - decl: [caps, string, { call: [json.dump, { call: [json.get, root, "caps"] }] }]
+                  - if: { condition: { eq: [caps.len, 0] }, then: [{ set: [caps, "[]"] }] }
+                  - set: [one.caps, caps]
+                  - idx: [<.links, idx, one]
+                  - call: [<.audit, "caps", ",\"machine\":\"${one.machine}\",\"caps\":${caps}"]
+                  - return: []
+            - if: { condition: { eq: [{ call: [kind.index_of, "desk."] }, 0] }, then: [{ call: [<.desk_from_agent, idx, root] }, { return: [] }] }
             - if: { condition: { neq: [{ call: [kind.index_of, "term."] }, 0] }, then: [{ return: [] }] }
             - decl: [sid, string, { call: [kontor.hypno.jtext, root, "sid"] }]
             - decl: [sidx, i32, { call: [<.sess_at, sid, one.machine] }]
             - if: { condition: { lt: [sidx, 0] }, then: [{ return: [] }] }
             - decl: [sess, kontor.hypno.Sess, { at: [<.sessions, sidx] }]
+            - if: { condition: { neq: [sess.kind, "term"] }, then: [{ return: [] }] }
             - decl: [sidq, string, { call: [kontor.text.json_str, sid] }]
             - if:
                 condition: { eq: [kind, "term.out"] }
@@ -598,6 +616,158 @@
             - call: [<.send_at, idx, "{\"t\":\"term.opening\",\"ref\":${ref},\"sid\":\"${sid}\",\"machine\":\"${machine}\",\"until\":${until}}"]
             - call: [<.send_at, aidx, "{\"t\":\"term.open\",\"sid\":\"${sid}\",\"cols\":${cols},\"rows\":${rows},\"until\":${until},\"who\":${{ call: [kontor.text.json_str, one.who] }}}"]
 
+      # HK-14: desk.open {machine, ref, w, fps, q, flip, ttl_s} from an operator:
+      # one desktop session per machine, only where the agent offers one.
+      - def:
+          name: desk_open_for
+          access: public
+          static_off: ["str_cmp"]
+          args: [[idx, i32], [root, ref<json_node>]]
+          body:
+            - decl: [one, kontor.hypno.Link, { at: [<.links, idx] }]
+            - decl: [machine, string, { call: [kontor.hypno.jtext, root, "machine"] }]
+            - decl: [ref, string, { call: [kontor.text.json_str, { call: [kontor.hypno.jtext, root, "ref"] }] }]
+            - decl: [machq, string, { call: [kontor.text.json_str, machine] }]
+            - decl: [aidx, i32, { call: [<.agent_at, machine] }]
+            - decl: [why, string, ""]
+            - if: { condition: { lt: [aidx, 0] }, then: [{ set: [why, "offline"] }] }
+            - if:
+                condition: { eq: [why.len, 0] }
+                then:
+                  - decl: [agent, kontor.hypno.Link, { at: [<.links, aidx] }]
+                  - if: { condition: { lt: [{ call: [agent.caps.index_of, "\"desktop\""] }, 0] }, then: [{ set: [why, "denied"] }] }
+            # one desktop per machine: the same user takes it over, others wait
+            - decl: [sidx, i32, 0]
+            - while:
+                condition: { and: [{ eq: [why.len, 0] }, { lt: [sidx, <.sessions.len] }] }
+                body:
+                  - decl: [other, kontor.hypno.Sess, { at: [<.sessions, sidx] }]
+                  - if:
+                      condition: { and: [{ eq: [other.kind, "desk"] }, { eq: [other.machine, machine] }] }
+                      then:
+                        - if: { condition: { neq: [other.who, one.who] }, then: [{ set: [why, "busy"] }] }
+                        - if:
+                            condition: { eq: [other.who, one.who] }
+                            then:
+                              - call: [<.end_sessions_sid, other.sid, "taken"]
+                              - set: [sidx, -1]
+                  - set: [sidx, { +: [sidx, 1] }]
+            - if:
+                condition: { gt: [why.len, 0] }
+                then:
+                  - call: [<.send_at, idx, "{\"t\":\"desk.error\",\"ref\":${ref},\"machine\":${machq},\"reason\":\"${why}\"}"]
+                  - return: []
+            - decl: [ttl, i64, { call: [kontor.hypno.jnum, root, "ttl_s"] }]
+            - if: { condition: { le: [ttl, 0] }, then: [{ set: [ttl, 3600] }] }
+            - if: { condition: { gt: [ttl, <.max_ttl_s] }, then: [{ set: [ttl, <.max_ttl_s] }] }
+            - decl: [until, i64, { +: [{ "/": [{ call: [time.now] }, 1000] }, ttl] }]
+            - decl: [sid, string, { call: [math.random_hex, 8] }]
+            - decl: [sess, kontor.hypno.Sess]
+            - set: [sess.sid, sid]
+            - set: [sess.machine, machine]
+            - set: [sess.owner, one.lid]
+            - set: [sess.who, one.who]
+            - set: [sess.kind, "desk"]
+            - call: [<.sessions.push, sess]
+            - decl: [wide, i64, { call: [kontor.hypno.jnum, root, "w"] }]
+            - decl: [fps, i64, { call: [kontor.hypno.jnum, root, "fps"] }]
+            - decl: [quality, i64, { call: [kontor.hypno.jnum, root, "q"] }]
+            - decl: [flip, i64, 0]
+            - if: { condition: { eq: [{ call: [kontor.hypno.jnum, root, "flip"] }, 1] }, then: [{ set: [flip, 1] }] }
+            - call: [<.send_at, idx, "{\"t\":\"desk.opening\",\"ref\":${ref},\"sid\":\"${sid}\",\"machine\":${machq},\"until\":${until}}"]
+            - call: [<.send_at, aidx, "{\"t\":\"desk.open\",\"sid\":\"${sid}\",\"w\":${wide},\"fps\":${fps},\"q\":${quality},\"flip\":${flip},\"until\":${until},\"who\":${{ call: [kontor.text.json_str, one.who] }}}"]
+
+      # Ends session `sid` (operator hears <kind>.exit, agent <kind>.close).
+      - def:
+          name: end_sessions_sid
+          access: public
+          args: [[sid, string], [why, string]]
+          body:
+            - decl: [sidx, i32, { call: [<.sess_at, sid, ""] }]
+            - if: { condition: { lt: [sidx, 0] }, then: [{ return: [] }] }
+            - decl: [one, kontor.hypno.Sess, { at: [<.sessions, sidx] }]
+            - decl: [sidq, string, { call: [kontor.text.json_str, sid] }]
+            - decl: [aidx, i32, { call: [<.agent_at, one.machine] }]
+            - if: { condition: { ge: [aidx, 0] }, then: [{ call: [<.send_at, aidx, "{\"t\":\"${one.kind}.close\",\"sid\":${sidq}}"] }] }
+            - if: { condition: { gt: [one.owner, 0] }, then: [{ call: [<.send_to, one.owner, "{\"t\":\"${one.kind}.exit\",\"sid\":${sidq},\"machine\":\"${one.machine}\",\"code\":-1,\"reason\":\"${why}\"}"] }] }
+            - call: [<.audit, "${one.kind}.end", ",\"sid\":${sidq},\"machine\":\"${one.machine}\",\"who\":${{ call: [kontor.text.json_str, one.who] }},\"reason\":\"${why}\""]
+            - call: [<.tails.delete, sid]
+            - call: [<.sessions.remove, sidx]
+
+      # HK-14: desk.in, desk.ack, desk.close from the owner, passed on with
+      # only the known fields.
+      - def:
+          name: desk_from_operator
+          access: public
+          static_off: ["str_cmp"]
+          args: [[idx, i32], [root, ref<json_node>]]
+          body:
+            - decl: [one, kontor.hypno.Link, { at: [<.links, idx] }]
+            - decl: [kind, string, { call: [kontor.hypno.jtext, root, "t"] }]
+            - decl: [sidx, i32, { call: [<.sess_at, { call: [kontor.hypno.jtext, root, "sid"] }, ""] }]
+            - if: { condition: { lt: [sidx, 0] }, then: [{ return: [] }] }
+            - decl: [sess, kontor.hypno.Sess, { at: [<.sessions, sidx] }]
+            - if: { condition: { or: [{ neq: [sess.owner, one.lid] }, { neq: [sess.kind, "desk"] }] }, then: [{ return: [] }] }
+            - decl: [aidx, i32, { call: [<.agent_at, sess.machine] }]
+            - if: { condition: { lt: [aidx, 0] }, then: [{ return: [] }] }
+            - decl: [sidq, string, { call: [kontor.text.json_str, sess.sid] }]
+            - if:
+                condition: { eq: [kind, "desk.in"] }
+                then:
+                  - decl: [key, string, { call: [kontor.hypno.jtext, root, "k"] }]
+                  - if: { condition: { and: [{ neq: [key, "move"] }, { neq: [key, "btn"] }, { neq: [key, "scroll"] }, { neq: [key, "key"] }] }, then: [{ return: [] }] }
+                  - decl: [nums, string, ""]
+                  - decl: [names, list<string>, ["x", "y", "b", "down", "n", "sym"]]
+                  - decl: [num, i32, 0]
+                  - while:
+                      condition: { lt: [num, names.len] }
+                      body:
+                        - decl: [field, string, { at: [names, num] }]
+                        - set: [nums, "${nums},\"${field}\":${{ call: [kontor.hypno.jnum, root, field] }}"]
+                        - set: [num, { +: [num, 1] }]
+                  - call: [<.send_at, aidx, "{\"t\":\"desk.in\",\"sid\":${sidq},\"k\":\"${key}\"${nums}}"]
+            - if:
+                condition: { eq: [kind, "desk.ack"] }
+                then:
+                  - call: [<.send_at, aidx, "{\"t\":\"desk.ack\",\"sid\":${sidq},\"n\":${{ call: [kontor.hypno.jnum, root, \"n\"] }}}"]
+            - if: { condition: { eq: [kind, "desk.close"] }, then: [{ call: [<.end_sessions_sid, sess.sid, "closed"] }] }
+
+      # HK-14: desk.opened, desk.frame, desk.exit, desk.error from the agent.
+      - def:
+          name: desk_from_agent
+          access: public
+          static_off: ["str_cmp"]
+          args: [[idx, i32], [root, ref<json_node>]]
+          body:
+            - decl: [one, kontor.hypno.Link, { at: [<.links, idx] }]
+            - decl: [kind, string, { call: [kontor.hypno.jtext, root, "t"] }]
+            - decl: [sid, string, { call: [kontor.hypno.jtext, root, "sid"] }]
+            - decl: [sidx, i32, { call: [<.sess_at, sid, one.machine] }]
+            - if: { condition: { lt: [sidx, 0] }, then: [{ return: [] }] }
+            - decl: [sess, kontor.hypno.Sess, { at: [<.sessions, sidx] }]
+            - if: { condition: { neq: [sess.kind, "desk"] }, then: [{ return: [] }] }
+            - decl: [sidq, string, { call: [kontor.text.json_str, sid] }]
+            - if:
+                condition: { eq: [kind, "desk.frame"] }
+                then:
+                  - if: { condition: { gt: [sess.owner, 0] }, then: [{ call: [<.send_to, sess.owner, "{\"t\":\"desk.frame\",\"sid\":${sidq},\"n\":${{ call: [kontor.hypno.jnum, root, \"n\"] }},\"d\":${{ call: [kontor.text.json_str, { call: [kontor.hypno.jtext, root, \"d\"] }] }}}"] }] }
+                  - return: []
+            - if:
+                condition: { eq: [kind, "desk.opened"] }
+                then:
+                  - decl: [size, string, ",\"w\":${{ call: [kontor.hypno.jnum, root, \"w\"] }},\"h\":${{ call: [kontor.hypno.jnum, root, \"h\"] }},\"fw\":${{ call: [kontor.hypno.jnum, root, \"fw\"] }},\"fh\":${{ call: [kontor.hypno.jnum, root, \"fh\"] }}"]
+                  - call: [<.send_to, sess.owner, "{\"t\":\"desk.opened\",\"sid\":${sidq},\"machine\":\"${one.machine}\"${size}}"]
+                  - call: [<.audit, "desk.open", ",\"sid\":${sidq},\"machine\":\"${one.machine}\",\"who\":${{ call: [kontor.text.json_str, sess.who] }}"]
+                  - return: []
+            - if:
+                condition: { or: [{ eq: [kind, "desk.exit"] }, { eq: [kind, "desk.error"] }] }
+                then:
+                  - decl: [reason, string, { call: [kontor.hypno.jtext, root, "reason"] }]
+                  - decl: [reasonq, string, { call: [kontor.text.json_str, reason] }]
+                  - if: { condition: { gt: [sess.owner, 0] }, then: [{ call: [<.send_to, sess.owner, "{\"t\":\"${kind}\",\"sid\":${sidq},\"machine\":\"${one.machine}\",\"reason\":${reasonq}}"] }] }
+                  - call: [<.audit, kind, ",\"sid\":${sidq},\"machine\":\"${one.machine}\",\"who\":${{ call: [kontor.text.json_str, sess.who] }},\"reason\":${reasonq}"]
+                  - call: [<.sessions.remove, sidx]
+
       # A frame from an operator after its login (HK-05, HK-07, HK-08).
       - def:
           name: from_operator
@@ -634,12 +804,14 @@
                   - return: []
             - if: { condition: { eq: [kind, "term.open"] }, then: [{ call: [<.open_for, idx, root] }, { return: [] }] }
             - if: { condition: { eq: [kind, "term.attach"] }, then: [{ call: [<.attach_for, idx, root] }, { return: [] }] }
+            - if: { condition: { eq: [kind, "desk.open"] }, then: [{ call: [<.desk_open_for, idx, root] }, { return: [] }] }
+            - if: { condition: { eq: [{ call: [kind.index_of, "desk."] }, 0] }, then: [{ call: [<.desk_from_operator, idx, root] }, { return: [] }] }
             - if: { condition: { and: [{ neq: [kind, "term.in"] }, { neq: [kind, "term.resize"] }, { neq: [kind, "term.close"] }] }, then: [{ return: [] }] }
             # Only the owner reaches its session (HK-08).
             - decl: [sidx, i32, { call: [<.sess_at, { call: [kontor.hypno.jtext, root, "sid"] }, ""] }]
             - if: { condition: { lt: [sidx, 0] }, then: [{ return: [] }] }
             - decl: [sess, kontor.hypno.Sess, { at: [<.sessions, sidx] }]
-            - if: { condition: { neq: [sess.owner, one.lid] }, then: [{ return: [] }] }
+            - if: { condition: { or: [{ neq: [sess.owner, one.lid] }, { neq: [sess.kind, "term"] }] }, then: [{ return: [] }] }
             - decl: [aidx, i32, { call: [<.agent_at, sess.machine] }]
             - if: { condition: { lt: [aidx, 0] }, then: [{ return: [] }] }
             - decl: [sidq, string, { call: [kontor.text.json_str, sess.sid] }]

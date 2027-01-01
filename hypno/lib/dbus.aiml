@@ -1,0 +1,373 @@
+# hypno.dbus — a small D-Bus client over the session bus socket, in aiml
+# (doc/spec/hypno.md HY-20).  Enough for GNOME's remote desktop interface:
+# method calls with strings, object paths, numbers, booleans, doubles and
+# a{sv} dictionaries, their replies and errors, and one kind of signal.
+# The socket, connect and getuid come from the C library (spec/35); the
+# wire format is the D-Bus specification's, little endian.
+
+- namespace: hypno.dbus
+
+# The printable ASCII characters, for turning bytes into text.
+- def:
+    name: ascii
+    return: string
+    body:
+      - return: ["\x20\x21\x22\x23\x24\x25\x26\x27\x28\x29\x2a\x2b\x2c\x2d\x2e\x2f\x30\x31\x32\x33\x34\x35\x36\x37\x38\x39\x3a\x3b\x3c\x3d\x3e\x3f\x40\x41\x42\x43\x44\x45\x46\x47\x48\x49\x4a\x4b\x4c\x4d\x4e\x4f\x50\x51\x52\x53\x54\x55\x56\x57\x58\x59\x5a\x5b\x5c\x5d\x5e\x5f\x60\x61\x62\x63\x64\x65\x66\x67\x68\x69\x6a\x6b\x6c\x6d\x6e\x6f\x70\x71\x72\x73\x74\x75\x76\x77\x78\x79\x7a\x7b\x7c\x7d\x7e"]
+
+# The UTF-8 bytes of `text`.
+- def:
+    name: bytes_of
+    args: [[text, string]]
+    return: list<i32>
+    body:
+      - decl: [out, list<i32>, []]
+      - decl: [raw, buffer<u8>]
+      - call: [raw.alloc, { +: [text.len, 8] }]
+      - call: [raw.write_string, text]
+      - decl: [num, i32, 0]
+      - while:
+          condition: { lt: [num, text.len] }
+          body:
+            - call: [out.push, { cast: [{ at: [raw, num] }, i32] }]
+            - set: [num, { +: [num, 1] }]
+      - return: [out]
+
+# Builds a message body or header: bytes with the alignment rules.
+- class:
+    name: Wire
+    members:
+      - [data, list<i32>, [], { access: public }]
+    methods:
+      - def:
+          name: clear
+          access: public
+          body:
+            - call: [<.data.clear]
+
+      - def:
+          name: pad
+          access: public
+          args: [[unit, i32]]
+          body:
+            - while:
+                condition: { neq: [{ "%": [<.data.len, unit] }, 0] }
+                body:
+                  - call: [<.data.push, 0]
+
+      - def:
+          name: byte
+          access: public
+          args: [[val, i32]]
+          body:
+            - call: [<.data.push, { "%": [val, 256] }]
+
+      - def:
+          name: uint
+          access: public
+          args: [[val, i64]]
+          body:
+            - call: [<.pad, 4]
+            - decl: [rest, i64, val]
+            - if: { condition: { lt: [rest, 0] }, then: [{ set: [rest, { +: [rest, 4294967296] }] }] }
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, 4] }
+                body:
+                  - call: [<.data.push, { cast: [{ "%": [rest, 256] }, i32] }]
+                  - set: [rest, { /: [rest, 256] }]
+                  - set: [num, { +: [num, 1] }]
+
+      - def:
+          name: flag
+          access: public
+          args: [[val, i32]]
+          body:
+            - decl: [one, i64, 0]
+            - if: { condition: { neq: [val, 0] }, then: [{ set: [one, 1] }] }
+            - call: [<.uint, one]
+
+      - def:
+          name: real
+          access: public
+          args: [[val, f64]]
+          body:
+            - call: [<.pad, 8]
+            - decl: [raw, buffer<u8>]
+            - call: [raw.alloc, 8]
+            - call: [raw.write, val, f64]
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, 8] }
+                body:
+                  - call: [<.data.push, { cast: [{ at: [raw, num] }, i32] }]
+                  - set: [num, { +: [num, 1] }]
+
+      # s and o: length, bytes, NUL
+      - def:
+          name: text
+          access: public
+          args: [[val, string]]
+          body:
+            - decl: [raw, list<i32>, { call: [hypno.dbus.bytes_of, val] }]
+            - call: [<.uint, raw.len]
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, raw.len] }
+                body:
+                  - call: [<.data.push, { at: [raw, num] }]
+                  - set: [num, { +: [num, 1] }]
+            - call: [<.data.push, 0]
+
+      # g: one length byte, bytes, NUL
+      - def:
+          name: sig
+          access: public
+          args: [[val, string]]
+          body:
+            - decl: [raw, list<i32>, { call: [hypno.dbus.bytes_of, val] }]
+            - call: [<.data.push, raw.len]
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, raw.len] }
+                body:
+                  - call: [<.data.push, { at: [raw, num] }]
+                  - set: [num, { +: [num, 1] }]
+            - call: [<.data.push, 0]
+
+      # Starts an array whose elements align to `unit`; returns where its
+      # length goes, for close_array.
+      - def:
+          name: open_array
+          access: public
+          args: [[unit, i32]]
+          return: i32
+          body:
+            - call: [<.uint, 0]
+            - decl: [at_len, i32, { -: [<.data.len, 4] }]
+            - call: [<.pad, unit]
+            - return: [at_len]
+
+      - def:
+          name: close_array
+          access: public
+          args: [[at_len, i32], [unit, i32]]
+          body:
+            # the length counts from the first element, after the padding
+            - decl: [start, i32, { +: [at_len, 4] }]
+            - while:
+                condition: { neq: [{ "%": [start, unit] }, 0] }
+                body:
+                  - set: [start, { +: [start, 1] }]
+            - decl: [size, i32, { -: [<.data.len, start] }]
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, 4] }
+                body:
+                  - idx: [<.data, { +: [at_len, num] }, { "%": [size, 256] }]
+                  - set: [size, { /: [size, 256] }]
+                  - set: [num, { +: [num, 1] }]
+
+      # One a{sv} entry with a string, a u32 or a boolean value.
+      - def:
+          name: entry_text
+          access: public
+          args: [[key, string], [val, string]]
+          body:
+            - call: [<.pad, 8]
+            - call: [<.text, key]
+            - call: [<.sig, "s"]
+            - call: [<.text, val]
+
+      - def:
+          name: entry_uint
+          access: public
+          args: [[key, string], [val, i64]]
+          body:
+            - call: [<.pad, 8]
+            - call: [<.text, key]
+            - call: [<.sig, "u"]
+            - call: [<.uint, val]
+
+      - def:
+          name: entry_flag
+          access: public
+          args: [[key, string], [val, i32]]
+          body:
+            - call: [<.pad, 8]
+            - call: [<.text, key]
+            - call: [<.sig, "b"]
+            - call: [<.flag, val]
+
+# Reads values out of a received message: positions are absolute, the body
+# starts 8-aligned, so aligning the position aligns within the body too.
+- class:
+    name: Reader
+    members:
+      - [data, list<i32>, [], { access: public }]
+      - [pos, i32, 0, { access: public }]
+      - [fault, i32, 0, { access: public }]
+    methods:
+      - def:
+          name: align
+          access: public
+          args: [[unit, i32]]
+          body:
+            - while:
+                condition: { neq: [{ "%": [<.pos, unit] }, 0] }
+                body:
+                  - set: [<.pos, { +: [<.pos, 1] }]
+
+      - def:
+          name: byte
+          access: public
+          return: i32
+          body:
+            - if: { condition: { ge: [<.pos, <.data.len] }, then: [{ set: [<.fault, 1] }, { return: [0] }] }
+            - decl: [val, i32, { at: [<.data, <.pos] }]
+            - set: [<.pos, { +: [<.pos, 1] }]
+            - return: [val]
+
+      - def:
+          name: uint
+          access: public
+          return: i64
+          body:
+            - call: [<.align, 4]
+            - if: { condition: { gt: [{ +: [<.pos, 4] }, <.data.len] }, then: [{ set: [<.fault, 1] }, { return: [0] }] }
+            - decl: [out, i64, 0]
+            - decl: [num, i32, 3]
+            - while:
+                condition: { ge: [num, 0] }
+                body:
+                  - set: [out, { +: [{ "*": [out, 256] }, { at: [<.data, { +: [<.pos, num] }] }] }]
+                  - set: [num, { -: [num, 1] }]
+            - set: [<.pos, { +: [<.pos, 4] }]
+            - return: [out]
+
+      - def:
+          name: sint
+          access: public
+          return: i32
+          body:
+            - decl: [val, i64, { call: [<.uint] }]
+            - if: { condition: { ge: [val, 2147483648] }, then: [{ set: [val, { -: [val, 4294967296] }] }] }
+            - return: [{ cast: [val, i32] }]
+
+      # `count` bytes from the current position as text (ASCII; other
+      # bytes become "?").
+      - def:
+          name: chars
+          access: public
+          args: [[count, i32]]
+          return: string
+          body:
+            - if: { condition: { gt: [{ +: [<.pos, count] }, <.data.len] }, then: [{ set: [<.fault, 1] }, { return: [""] }] }
+            - decl: [tab, string, { call: [hypno.dbus.ascii] }]
+            - decl: [out, string, ""]
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, count] }
+                body:
+                  - decl: [code, i32, { at: [<.data, { +: [<.pos, num] }] }]
+                  - decl: [one, string, "?"]
+                  - if: { condition: { and: [{ ge: [code, 32] }, { lt: [code, 127] }] }, then: [{ set: [one, { call: [tab.substr, { -: [code, 32] }, 1] }] }] }
+                  - set: [out, "${out}${one}"]
+                  - set: [num, { +: [num, 1] }]
+            - set: [<.pos, { +: [<.pos, count] }]
+            - return: [out]
+
+      # s and o
+      - def:
+          name: text
+          access: public
+          return: string
+          body:
+            - decl: [len, i64, { call: [<.uint] }]
+            - decl: [out, string, { call: [<.chars, { cast: [len, i32] }] }]
+            - set: [<.pos, { +: [<.pos, 1] }]
+            - return: [out]
+
+      # g
+      - def:
+          name: sig
+          access: public
+          return: string
+          body:
+            - decl: [len, i32, { call: [<.byte] }]
+            - decl: [out, string, { call: [<.chars, len] }]
+            - set: [<.pos, { +: [<.pos, 1] }]
+            - return: [out]
+
+      # Skips one complete type starting at `at` in signature `sig`;
+      # returns the index after it.
+      - def:
+          name: skip
+          access: public
+          static_off: ["str_cmp"]
+          args: [[sig, string], [spot, i32]]
+          return: i32
+          body:
+            - if: { condition: { ge: [spot, sig.len] }, then: [{ set: [<.fault, 1] }, { return: [spot] }] }
+            - decl: [code, string, { call: [sig.substr, spot, 1] }]
+            - if: { condition: { eq: [code, "y"] }, then: [{ set: [<.pos, { +: [<.pos, 1] }] }, { return: [{ +: [spot, 1] }] }] }
+            - if: { condition: { or: [{ eq: [code, "n"] }, { eq: [code, "q"] }] }, then: [{ call: [<.align, 2] }, { set: [<.pos, { +: [<.pos, 2] }] }, { return: [{ +: [spot, 1] }] }] }
+            - if: { condition: { or: [{ eq: [code, "b"] }, { eq: [code, "i"] }, { eq: [code, "u"] }, { eq: [code, "h"] }] }, then: [{ call: [<.align, 4] }, { set: [<.pos, { +: [<.pos, 4] }] }, { return: [{ +: [spot, 1] }] }] }
+            - if: { condition: { or: [{ eq: [code, "x"] }, { eq: [code, "t"] }, { eq: [code, "d"] }] }, then: [{ call: [<.align, 8] }, { set: [<.pos, { +: [<.pos, 8] }] }, { return: [{ +: [spot, 1] }] }] }
+            - if: { condition: { or: [{ eq: [code, "s"] }, { eq: [code, "o"] }] }, then: [{ call: [<.text] }, { return: [{ +: [spot, 1] }] }] }
+            - if: { condition: { eq: [code, "g"] }, then: [{ call: [<.sig] }, { return: [{ +: [spot, 1] }] }] }
+            - if:
+                condition: { eq: [code, "v"] }
+                then:
+                  - decl: [inner, string, { call: [<.sig] }]
+                  - call: [<.skip, inner, 0]
+                  - return: [{ +: [spot, 1] }]
+            - if:
+                condition: { eq: [code, "a"] }
+                then:
+                  - decl: [len, i64, { call: [<.uint] }]
+                  - decl: [after, i32, { +: [spot, 1] }]
+                  - decl: [elem, string, { call: [sig.substr, after, 1] }]
+                  - if: { condition: { or: [{ eq: [elem, "("] }, { eq: [elem, "{"] }, { eq: [elem, "x"] }, { eq: [elem, "t"] }, { eq: [elem, "d"] }] }, then: [{ call: [<.align, 8] }] }
+                  - if: { condition: { or: [{ eq: [elem, "i"] }, { eq: [elem, "u"] }, { eq: [elem, "b"] }, { eq: [elem, "s"] }, { eq: [elem, "o"] }, { eq: [elem, "a"] }] }, then: [{ call: [<.align, 4] }] }
+                  - set: [<.pos, { +: [<.pos, { cast: [len, i32] }] }]
+                  - return: [{ call: [hypno.dbus.type_end, sig, after] }]
+            - if:
+                condition: { or: [{ eq: [code, "("] }, { eq: [code, "{"] }] }
+                then:
+                  - call: [<.align, 8]
+                  - decl: [next, i32, { +: [spot, 1] }]
+                  - while:
+                      condition: { and: [{ lt: [next, sig.len] }, { eq: [<.fault, 0] }] }
+                      body:
+                        - decl: [here, string, { call: [sig.substr, next, 1] }]
+                        - if: { condition: { or: [{ eq: [here, ")"] }, { eq: [here, "}"] }] }, then: [{ return: [{ +: [next, 1] }] }] }
+                        - set: [next, { call: [<.skip, sig, next] }]
+                  - return: [next]
+            - set: [<.fault, 1]
+            - return: [{ +: [spot, 1] }]
+
+# The index after the complete type spot `spot` in `sig`, without reading.
+- def:
+    name: type_end
+    static_off: ["str_cmp"]
+    args: [[sig, string], [spot, i32]]
+    return: i32
+    body:
+      - if: { condition: { ge: [spot, sig.len] }, then: [{ return: [spot] }] }
+      - decl: [code, string, { call: [sig.substr, spot, 1] }]
+      - if: { condition: { eq: [code, "a"] }, then: [{ return: [{ call: [hypno.dbus.type_end, sig, { +: [spot, 1] }] }] }] }
+      - if:
+          condition: { or: [{ eq: [code, "("] }, { eq: [code, "{"] }] }
+          then:
+            - decl: [depth, i32, 0]
+            - decl: [next, i32, spot]
+            - while:
+                condition: { lt: [next, sig.len] }
+                body:
+                  - decl: [here, string, { call: [sig.substr, next, 1] }]
+                  - if: { condition: { or: [{ eq: [here, "("] }, { eq: [here, "{"] }] }, then: [{ set: [depth, { +: [depth, 1] }] }] }
+                  - if: { condition: { or: [{ eq: [here, ")"] }, { eq: [here, "}"] }] }, then: [{ set: [depth, { -: [depth, 1] }] }] }
+                  - set: [next, { +: [next, 1] }]
+                  - if: { condition: { eq: [depth, 0] }, then: [{ return: [next] }] }
+            - return: [next]
+      - return: [{ +: [spot, 1] }]

@@ -112,7 +112,7 @@ direct data path could be considered later where network policy allows it.
 | System status | Yes | Yes |
 | Process and service management | If supported by local policy | If supported by local policy |
 | Administration tasks | If explicitly enabled | If explicitly enabled |
-| Remote desktop | No | Later stage; requires support and permission |
+| Remote desktop | No | Stage 4 (HY-20 to HY-25): GNOME on Wayland, with `desktop` in the local policy |
 
 A capability is not an entitlement: support on the target, operator
 authorization and local machine policy must all allow the requested operation.
@@ -249,7 +249,45 @@ base64 encoded in `d`. Numbers marked HY-nn are rules the tests check.
 - **HY-13 Local policy.** `policy.json` holds `terminal` (default false),
   `shell` (default the service user's login shell, else `/bin/sh`),
   `max_sessions` (default 4) and `max_session_s` (default 28800). Kontor
-  cannot change it.
+  cannot change it. `desktop` (default false, `enroll --allow-desktop`)
+  allows the desktop (HY-20).
+
+### Desktop (stage 4)
+
+- **HY-20 Finding the desktop.** hypnod speaks D-Bus itself
+  (`hypno/lib/dbus.aiml`, `dbus_bus.aiml`: the session bus socket from
+  `DBUS_SESSION_BUS_ADDRESS`, else `$XDG_RUNTIME_DIR/bus`, SASL EXTERNAL,
+  its own marshalling). A desktop is there when
+  `org.gnome.Mutter.RemoteDesktop` has an owner on the session bus. The
+  hello's caps carry `desktop` only when the policy allows it and one is
+  there; every 20 s the agent looks again and sends `{"t":"caps","caps"}`
+  when that changed (a login, a logout).
+- **HY-21 A desktop session.** `desk.open {sid, who, until, w, fps, q,
+  flip}`: GNOME's RemoteDesktop session with a ScreenCast session on the
+  primary monitor (pointer drawn in), no consent dialog for the own user.
+  GStreamer (`gst-launch-1.0`, pipewiresrc to jpegenc) makes JPEG frames
+  `w` wide (160 to 3840, at most the screen), at most `fps` a second (1 to
+  30), quality `q` (10 to 95), upside down with `flip` 1. Answer
+  `desk.opened {sid, w, h, fw, fh}` (screen and frame size) or
+  `desk.error {sid, reason}`: `denied`, `busy` (one desktop session per
+  agent), `sid`, `expiry`, `locked`, `nogst`, `start`. Only the newest
+  frame is sent, `desk.frame {sid, n, d}` (base64 JPEG), and only while
+  fewer than two are unacknowledged (`desk.ack {sid, n}`).
+- **HY-22 Input.** `desk.in {sid, k, ...}`: `move` with x, y in 0..10000 of
+  the screen, `btn` with b 272/273/274 (left, right, middle) and down 0/1,
+  `scroll` with n steps (-20..20, positive down), `key` with an X keysym
+  and down. The agent sends them to GNOME without waiting for answers.
+- **HY-23 Ending.** `desk.close {sid}`, the end of `until`, GStreamer
+  ending or the connection dropping stop the GNOME session and GStreamer;
+  the agent answers `desk.exit {sid, reason}` (`closed`, `expired`,
+  `ended`, `lost`).
+- **HY-24 Locked screen.** GNOME refuses remote sessions while the screen
+  is locked (`locked`). With the GNOME extension "Allow Locked Remote
+  Desktop" (`allowlockedremotedesktop@kamens.us`, decided by Nikolai on
+  2027-01-01) it allows them: the operator sees the lock screen and types
+  the password. hypnod never unlocks by itself.
+- **HY-25 Audit.** The agent logs desktop start and end with `sid` and
+  `who`, never frames or input.
 
 ## Kontor interface (stage 2)
 
@@ -319,6 +357,16 @@ agent, HY-02/HY-03) or `operator`. The rules the tests check:
 - **HK-10 Status.** `{"t":"status","machine","rq"}` from an operator goes
   to the agent and comes back as `{"t":"status","machine","rq","agent":{…}}`,
   or with `"error":"offline"`.
+- **HK-14 Desktop relay.** An operator's `desk.open {machine, ref, w, fps,
+  q, flip, ttl_s}` needs `desktop` in the agent's caps (else `desk.error
+  denied`, or `offline`); one desktop per machine: the same user takes it
+  over (the old one ends with `taken`), another user gets `busy`. Kontor
+  picks sid and end like HK-07 and answers `desk.opening`; `desk.opened`,
+  `desk.frame`, `desk.exit` and `desk.error` go to the owner, `desk.in`,
+  `desk.ack` and `desk.close` from the owner only, with only the known
+  fields. A desktop does not wait for an operator that left: it ends at
+  once (`abandoned`). `{"t":"caps"}` from an agent updates its caps.
+  Sessions carry `kind` term or desk; attach is for terminals only.
 - **HK-11 Audit.** `<data>/hypno/audit.log` holds one JSON line per code,
   enrollment, refusal, connect, disconnect, operator login, session start
   and end, revocation. Never terminal content or secrets. `<data>/hypno` is
@@ -377,6 +425,22 @@ none: frames are read by `lib/frame.aiml`.
   sets `hypno.go`, and the app connects once after start. The code is the
   token: it is shown only on request and never stored by hypnod.
 
+- **HA-10 Desktop view.** A machine whose caps carry `desktop` gets a
+  "Desktop" button in the list. The view asks for frames as wide as the
+  screen (1280 to 1920), 15 a second, quality 60, flipped (UI textures are
+  bottom-up), decodes each with its own base64 reader and
+  `gl.decode_texture`, and acknowledges it. Top bar: keyboard, zoom out,
+  zoom in, end; bottom row: Esc, Tab, Ctrl, Alt, Win (armed for the next
+  key; Win twice sends Win alone), arrows, Delete, F5.
+- **HA-11 Gestures.** A tap clicks, a long press (550 ms) clicks right,
+  dragging with one finger drags with the left button held, two fingers
+  zoom (1 to 8) and pan; at normal size moving two fingers up and down
+  scrolls. The runtime knows one pointer, so `web/shell.html` adds up two
+  fingers in localStorage `hypno.pinch`. With a mouse: moves, buttons and
+  the wheel go through.
+- **HA-12 Breaks.** When the connection drops in the desktop view the app
+  logs in again and opens the desktop anew.
+
 ```bash
 # in hypno/app, with the venv's aiml
 aiml build -c exodus-web.json                    # out/hypno_web/
@@ -385,7 +449,10 @@ HYPNO_CA=<kontor-ca.crt> aiml build -c exodus-apk.json   # out/hypno_<code>.apk
 
 Tests: `tests/hypno_vt.aiml` (screen, keys, frames) and the app section of
 `tests/hypno_kontor.aiml` (the app's connection against a real Kontor and
-`hypnod`).
+`hypnod`). The desktop part of `tests/hypno_kontor.aiml` runs with
+`HYPNO_TEST_DESKTOP=1` and a session bus with GNOME's remote desktop (a
+headless `gnome-shell --headless --virtual-monitor 1280x720` does);
+without it the agent sees no desktop and a desk.open is refused.
 
 ## Open decisions
 
@@ -393,5 +460,4 @@ Tests: `tests/hypno_vt.aiml` (screen, keys, frames) and the app section of
 - Exact Kontor API paths for operators, machine identity lifecycle and
   authorization scopes (stage 2).
 - Required fleet size, concurrent sessions and availability targets.
-- Desktop capture and compression protocol (stage 4).
 - Optional Cosmos integration.

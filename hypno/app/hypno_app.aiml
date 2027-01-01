@@ -9,6 +9,7 @@
 - import: "lib/keys.aiml"
 - import: "lib/link.aiml"
 - import: "lib/kit.aiml"
+- import: "lib/deskview.aiml"
 
 - class:
     name: HypnoApp
@@ -17,7 +18,8 @@
       - [scr, ptr<hypno.vt.Screen>, null, { access: public }]
       - [link, ptr<hypno.link.Link>, null, { access: public }]
       - [pnt, ptr<hypno.kit.Pointer>, null, { access: public }]
-      # 0 login, 1 machine list, 2 terminal
+      - [pad, ptr<hypno.deskview.Pad>, null, { access: public }]
+      # 0 login, 1 machine list, 2 terminal, 3 desktop
       - [view, i32, 0, { access: public }]
       - [server, string, ""]
       - [token, string, ""]
@@ -71,6 +73,7 @@
             - call: [<.scr.setup, 80, 24]
             - set: [<.link, { new: hypno.link.Link }]
             - set: [<.pnt, { new: hypno.kit.Pointer }]
+            - set: [<.pad, { new: hypno.deskview.Pad }]
             - if: { condition: { eq: [{ call: [engine.is_mobile] }, 1] }, then: [{ set: [<.font_size, 15.0] }] }
             - decl: [saved_font, string, { call: [storage.get, "hypno.font", ""] }]
             - if: { condition: { gt: [saved_font.len, 0] }, then: [{ set: [<.font_size, { call: [saved_font.parse_f32] }] }] }
@@ -395,6 +398,7 @@
                   - if: { condition: { eq: [one.online, 1] }, then: [{ set: [dot, 0x34d399ff] }, { set: [state, "online"] }] }
                   - if: { condition: { eq: [one.revoked, 1] }, then: [{ set: [dot, 0xf87171ff] }, { set: [state, "widerrufen"] }] }
                   - if: { condition: { and: [{ eq: [one.online, 1] }, { eq: [one.terminal, 0] }] }, then: [{ set: [state, "online, Terminal aus"] }] }
+                  - if: { condition: { and: [{ eq: [one.online, 1] }, { eq: [one.terminal, 0] }, { eq: [one.desktop, 1] }] }, then: [{ set: [state, "online, nur Desktop"] }] }
                   - decl: [dot_w, f32, { "*": [<.zoom, 12.0] }]
                   - call: [ui.draw_rect, { "*": [<.zoom, 20.0] }, { +: [top, { /: [{ -: [row_h, dot_w] }, 2.0] }] }, dot_w, dot_w, dot]
                   - decl: [title, string, one.name]
@@ -402,8 +406,19 @@
                   - call: [ui.draw_text, { "*": [<.zoom, 44.0] }, { +: [top, { "*": [row_h, 0.18] }] }, title, 0xffffffff]
                   - decl: [about, string, "${state}  ${one.host}  ${one.osname}"]
                   - call: [ui.draw_text, { "*": [<.zoom, 44.0] }, { +: [top, { "*": [row_h, 0.55] }] }, about, 0x9aa3b5ff]
+                  # HA-10: the desktop, where the machine offers one
+                  - decl: [on_desk, i32, 0]
                   - if:
-                      condition: { eq: [{ call: [<.pnt.tapped, box] }, 1] }
+                      condition: { and: [{ eq: [one.online, 1] }, { eq: [one.desktop, 1] }, { eq: [one.revoked, 0] }] }
+                      then:
+                        - decl: [desk_w, f32, { "*": [<.cell_w, 9.0] }]
+                        - if: { condition: { lt: [desk_w, { "*": [<.zoom, 90.0] }] }, then: [{ set: [desk_w, { "*": [<.zoom, 90.0] }] }] }
+                        - decl: [desk_box, vec4, { call: [hypno.kit.rect, { -: [{ +: [box.x, box.z] }, { +: [desk_w, { "*": [<.zoom, 8.0] }] }] }, { +: [box.y, { "*": [<.zoom, 8.0] }] }, desk_w, { -: [box.w, { "*": [<.zoom, 16.0] }] }] }]
+                        - if: { condition: { eq: [{ call: [<.pnt.holding, desk_box] }, 1] }, then: [{ set: [on_desk, 1] }] }
+                        - if: { condition: { eq: [{ call: [hypno.kit.button, <.pnt, desk_box, "Desktop", 1] }, 1] }, then: [{ call: [<.open_desk, one.mid] }, { set: [on_desk, 2] }] }
+                        - if: { condition: { eq: [{ call: [<.pnt.inside, desk_box, <.pnt.press_x, <.pnt.press_y] }, 1] }, then: [{ set: [on_desk, 1] }] }
+                  - if:
+                      condition: { and: [{ eq: [on_desk, 0] }, { eq: [{ call: [<.pnt.tapped, box] }, 1] }] }
                       then:
                         - if:
                             condition: { and: [{ eq: [one.online, 1] }, { eq: [one.terminal, 1] }, { eq: [one.revoked, 0] }] }
@@ -702,6 +717,134 @@
                   - set: [<.ctrl_on, 0]
                   - call: [<.link.refresh]
 
+      # HA-10: the desktop of `machine`; frames as wide as this screen
+      # (at least 1280, at most 1920) so zooming in shows detail.
+      - def:
+          name: open_desk
+          args: [[machine, string]]
+          body:
+            - call: [<.pad.reset]
+            - decl: [wide, i32, { cast: [<.wide, i32] }]
+            - if: { condition: { lt: [wide, 1280] }, then: [{ set: [wide, 1280] }] }
+            - if: { condition: { gt: [wide, 1920] }, then: [{ set: [wide, 1920] }] }
+            - call: [<.link.desk_open, machine, wide, 15, 60]
+            - set: [<.view, 3]
+            - set: [<.note, ""]
+            - call: [<.want_keyboard, 0]
+
+      # The bottom row of keys for the desktop: modifiers for the next key
+      # and the keys a phone keyboard lacks.
+      - def:
+          name: draw_desk_keys
+          args: [[top, f32], [high, f32]]
+          body:
+            - decl: [labels, list<string>, ["Esc", "Tab", "Strg", "Alt", "Win", "<", "^", "v", ">", "Entf", "F5"]]
+            - decl: [syms, list<i32>, [0xff1b, 0xff09, 0, 0, 0, 0xff51, 0xff52, 0xff54, 0xff53, 0xffff, 0xffc2]]
+            - decl: [wide, f32, { /: [{ -: [<.wide, { "*": [<.zoom, 4.0] }] }, { cast: [labels.len, f32] }] }]
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, labels.len] }
+                body:
+                  - decl: [box, vec4, { call: [hypno.kit.rect, { +: [{ "*": [<.zoom, 2.0] }, { "*": [wide, { cast: [num, f32] }] }] }, { +: [top, { "*": [<.zoom, 3.0] }] }, { -: [wide, { "*": [<.zoom, 3.0] }] }, { -: [high, { "*": [<.zoom, 6.0] }] }] }]
+                  - decl: [lit, i32, 0]
+                  - if: { condition: { and: [{ eq: [num, 2] }, { eq: [<.pad.ctrl_on, 1] }] }, then: [{ set: [lit, 1] }] }
+                  - if: { condition: { and: [{ eq: [num, 3] }, { eq: [<.pad.alt_on, 1] }] }, then: [{ set: [lit, 1] }] }
+                  - if: { condition: { and: [{ eq: [num, 4] }, { eq: [<.pad.super_on, 1] }] }, then: [{ set: [lit, 1] }] }
+                  - if:
+                      condition: { eq: [{ call: [hypno.kit.button, <.pnt, box, { at: [labels, num] }, lit] }, 1] }
+                      then:
+                        - if: { condition: { eq: [num, 2] }, then: [{ set: [<.pad.ctrl_on, { -: [1, <.pad.ctrl_on] }] }] }
+                        - if: { condition: { eq: [num, 3] }, then: [{ set: [<.pad.alt_on, { -: [1, <.pad.alt_on] }] }] }
+                        # Win alone opens the overview: a second tap sends it
+                        - if:
+                            condition: { eq: [num, 4] }
+                            then:
+                              - if: { condition: { eq: [<.pad.super_on, 1] }, then: [{ set: [<.pad.super_on, 0] }, { call: [<.pad.press_key, <.link, 0xffeb] }], else: [{ set: [<.pad.super_on, 1] }] }
+                        - decl: [sym, i32, { at: [syms, num] }]
+                        - if: { condition: { gt: [sym, 0] }, then: [{ call: [<.pad.press_key, <.link, sym] }] }
+                  - set: [num, { +: [num, 1] }]
+
+      - def:
+          name: draw_desk
+          static_off: ["str_cmp"]
+          body:
+            - call: [<.pad.keys, <.link]
+            - decl: [bar, f32, { call: [<.bar_h] }]
+            - decl: [top, f32, bar]
+            - decl: [foot, f32, { -: [<.high, bar] }]
+            - decl: [area, vec4, { call: [hypno.kit.rect, 0.0, top, <.wide, { -: [foot, top] }] }]
+            - call: [<.pad.draw, <.link, <.pnt, area, { call: [engine.is_mobile] }]
+            # the bars over the picture's edges when it is zoomed
+            - call: [ui.draw_rect, 0.0, 0.0, <.wide, bar, 0x1b1f27ff]
+            - call: [ui.draw_rect, 0.0, foot, <.wide, bar, 0x1b1f27ff]
+            - decl: [knob, f32, { "*": [<.cell_w, 6.0] }]
+            - if: { condition: { lt: [knob, { "*": [<.zoom, 54.0] }] }, then: [{ set: [knob, { "*": [<.zoom, 54.0] }] }] }
+            - decl: [pad, f32, { "*": [<.zoom, 4.0] }]
+            - decl: [right, f32, { -: [<.wide, pad] }]
+            - decl: [knob_h, f32, { -: [bar, { "*": [pad, 2.0] }] }]
+            - decl: [end_box, vec4, { call: [hypno.kit.rect, { -: [right, { "*": [knob, 1.4] }] }, pad, { "*": [knob, 1.4] }, knob_h] }]
+            - set: [right, { -: [{ -: [right, { "*": [knob, 1.4] }] }, pad] }]
+            - decl: [plus_box, vec4, { call: [hypno.kit.rect, { -: [right, knob] }, pad, knob, knob_h] }]
+            - set: [right, { -: [{ -: [right, knob] }, pad] }]
+            - decl: [minus_box, vec4, { call: [hypno.kit.rect, { -: [right, knob] }, pad, knob, knob_h] }]
+            - set: [right, { -: [{ -: [right, knob] }, pad] }]
+            - decl: [kbd_box, vec4, { call: [hypno.kit.rect, { -: [right, { "*": [knob, 1.4] }] }, pad, { "*": [knob, 1.4] }, knob_h] }]
+            - set: [right, { -: [{ -: [right, { "*": [knob, 1.4] }] }, { "*": [pad, 2.0] }] }]
+            - decl: [title, string, <.link.desk_machine]
+            - if:
+                condition: { gt: [<.pad.zoom, 1.01] }
+                then:
+                  - decl: [tenths, i32, { call: [math.floor, { "*": [<.pad.zoom, 10.0] }] }]
+                  - set: [title, "${title}  x${{ /: [tenths, 10] }}.${{ \"%\": [tenths, 10] }}"]
+            - decl: [room, i32, { call: [math.floor, { /: [{ -: [right, { "*": [<.zoom, 12.0] }] }, <.cell_w] }] }]
+            - if: { condition: { and: [{ gt: [room, 3] }, { gt: [title.len, room] }] }, then: [{ set: [title, { call: [title.substr, 0, room] }] }] }
+            - call: [ui.draw_text, { "*": [<.zoom, 10.0] }, { /: [{ -: [bar, <.cell_h] }, 2.0] }, title, 0xffffffff]
+            - if:
+                condition: { eq: [{ call: [hypno.kit.button, <.pnt, kbd_box, "Tast.", <.keyboard] }, 1] }
+                then:
+                  - decl: [flip, i32, { -: [1, <.keyboard] }]
+                  - set: [<.keyboard, { -: [1, flip] }]
+                  - call: [<.want_keyboard, flip]
+            - decl: [mid_x, f32, { /: [<.wide, 2.0] }]
+            - decl: [mid_y, f32, { /: [{ +: [top, foot] }, 2.0] }]
+            - if: { condition: { eq: [{ call: [hypno.kit.button, <.pnt, minus_box, "-", 0] }, 1] }, then: [{ call: [<.pad.zoom_at, 0.6667, mid_x, mid_y, area] }] }
+            - if: { condition: { eq: [{ call: [hypno.kit.button, <.pnt, plus_box, "+", 0] }, 1] }, then: [{ call: [<.pad.zoom_at, 1.5, mid_x, mid_y, area] }] }
+            - decl: [ending, i32, 0]
+            - if: { condition: { eq: [{ call: [hypno.kit.button, <.pnt, end_box, "Ende", 0] }, 1] }, then: [{ set: [ending, 1] }] }
+            - call: [<.draw_desk_keys, foot, bar]
+            # waiting, refused or ended
+            - decl: [banner, string, ""]
+            - if: { condition: { and: [{ eq: [<.pad.frames, 0] }, { eq: [<.link.desk_ended.len, 0] }] }, then: [{ set: [banner, "Oeffne Desktop ..."] }] }
+            - if: { condition: { gt: [<.link.desk_ended.len, 0] }, then: [{ set: [banner, "Desktop beendet (${<.link.desk_ended})"] }] }
+            - if: { condition: { eq: [<.link.desk_ended, "locked"] }, then: [{ set: [banner, "Der Bildschirm ist gesperrt"] }] }
+            - if: { condition: { eq: [<.link.desk_ended, "busy"] }, then: [{ set: [banner, "Jemand anderes ist am Desktop"] }] }
+            - if: { condition: { eq: [<.link.desk_ended, "denied"] }, then: [{ set: [banner, "Kein Desktop freigegeben"] }] }
+            - if:
+                condition: { gt: [banner.len, 0] }
+                then:
+                  - decl: [box_w, f32, { +: [{ call: [ui.measure_text, banner] }, { "*": [<.zoom, 40.0] }] }]
+                  - if: { condition: { lt: [box_w, { "*": [<.zoom, 280.0] }] }, then: [{ set: [box_w, { "*": [<.zoom, 280.0] }] }] }
+                  - decl: [box_x, f32, { /: [{ -: [<.wide, box_w] }, 2.0] }]
+                  - decl: [box_y, f32, { +: [top, { "*": [<.zoom, 30.0] }] }]
+                  - call: [ui.draw_rect, box_x, box_y, box_w, { "*": [bar, 2.6] }, 0x262b35f0]
+                  - call: [ui.draw_text, { +: [box_x, { "*": [<.zoom, 20.0] }] }, { +: [box_y, { "*": [<.zoom, 12.0] }] }, banner, 0xffd38aff]
+                  - if:
+                      condition: { gt: [<.link.desk_ended.len, 0] }
+                      then:
+                        - decl: [half, f32, { /: [{ -: [box_w, { "*": [<.zoom, 30.0] }] }, 2.0] }]
+                        - decl: [again_box, vec4, { call: [hypno.kit.rect, { +: [box_x, { "*": [<.zoom, 10.0] }] }, { +: [box_y, bar] }, half, { -: [bar, { "*": [<.zoom, 4.0] }] }] }]
+                        - if: { condition: { eq: [{ call: [hypno.kit.button, <.pnt, again_box, "Nochmal", 1] }, 1] }, then: [{ call: [<.open_desk, <.link.desk_machine] }] }
+                        - decl: [list_box, vec4, { call: [hypno.kit.rect, { +: [box_x, { "*": [<.zoom, 20.0] }, half] }, { +: [box_y, bar] }, half, { -: [bar, { "*": [<.zoom, 4.0] }] }] }]
+                        - if: { condition: { eq: [{ call: [hypno.kit.button, <.pnt, list_box, "Zur Liste", 0] }, 1] }, then: [{ set: [ending, 2] }] }
+            - if:
+                condition: { gt: [ending, 0] }
+                then:
+                  - call: [<.link.desk_close]
+                  - call: [<.want_keyboard, 0]
+                  - call: [<.pad.reset]
+                  - set: [<.view, 1]
+                  - call: [<.link.refresh]
+
       - def:
           name: frame
           access: public
@@ -731,6 +874,12 @@
                       condition: { eq: [{ call: [<.link.login, <.server, <.token] }, 1] }
                       then:
                         - call: [<.resume, again_sid, again_machine]
+            # HA-12: the desktop does not wait on Kontor; after a break it is opened anew
+            - if:
+                condition: { and: [{ eq: [<.view, 3] }, { eq: [<.link.state, 0] }, { eq: [<.link.desk_ended, "lost"] }, { gt: [<.token.len, 0] }] }
+                then:
+                  - decl: [desk_again, string, "${<.link.desk_machine}"]
+                  - if: { condition: { eq: [{ call: [<.link.login, <.server, <.token] }, 1] }, then: [{ call: [<.open_desk, desk_again] }] }
             - call: [<.save_session]
             - if:
                 condition: { and: [{ gt: [<.view, 0] }, { eq: [<.link.state, 0] }] }
@@ -742,6 +891,7 @@
             - if: { condition: { eq: [<.view, 0] }, then: [{ call: [<.draw_login] }] }
             - if: { condition: { eq: [<.view, 1] }, then: [{ call: [<.draw_list] }] }
             - if: { condition: { eq: [<.view, 2] }, then: [{ call: [<.draw_term] }] }
+            - if: { condition: { eq: [<.view, 3] }, then: [{ call: [<.draw_desk] }] }
             - call: [ui.end]
             - if: { condition: { and: [{ gt: [<.limit, 0] }, { ge: [<.frames, <.limit] }] }, then: [{ call: [engine.quit, <.win] }] }
 

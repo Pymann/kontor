@@ -8,6 +8,7 @@
 - import: "wire.aiml"
 - import: "pty.aiml"
 - import: "sysinfo.aiml"
+- import: "agent_desk.aiml"
 
 - def:
     name: version
@@ -68,6 +69,10 @@
       - [online, i32, 0]
       - [terms, list<hypno.pty.Term>, []]
       - [last_ping, i64, 0]
+      # HY-20: the policy allows the desktop, and whether one is there now
+      - [desktop, i32, 0, { access: public }]
+      - [desk_here, i32, 0]
+      - [hold, ptr<hypno.agent.DeskHold>, null]
     methods:
       # The agent's description for enroll and hello (HY-02, HY-03), without braces.
       - def:
@@ -107,6 +112,7 @@
                   - if: { condition: { neq: [{ call: [json.error, pdoc] }, ""] }, then: [{ return: ["${pfile}: ${{ call: [json.error, pdoc] }}"] }] }
                   - decl: [pol, ref<json_node>, { call: [json.root, pdoc] }]
                   - if: { condition: { eq: [{ call: [hypno.wire.text, pol, "terminal"] }, "true"] }, then: [{ set: [<.terminal, 1] }] }
+                  - if: { condition: { eq: [{ call: [hypno.wire.text, pol, "desktop"] }, "true"] }, then: [{ set: [<.desktop, 1] }] }
                   - decl: [shl, string, { call: [hypno.wire.text, pol, "shell"] }]
                   - if: { condition: { gt: [shl.len, 0] }, then: [{ set: [<.shell, shl] }] }
                   - if: { condition: { call: [hypno.wire.has, pol, "max_sessions"] }, then: [{ set: [<.max_sessions, { cast: [{ call: [hypno.wire.number, pol, "max_sessions"] }, i32] }] }] }
@@ -215,8 +221,35 @@
           access: public
           return: string
           body:
-            - if: { condition: { eq: [<.terminal, 1] }, then: [{ return: ["[\"status\",\"terminal\"]"] }] }
-            - return: ["[\"status\"]"]
+            - decl: [out, string, "\"status\""]
+            - if: { condition: { eq: [<.terminal, 1] }, then: [{ set: [out, "${out},\"terminal\""] }] }
+            - if: { condition: { and: [{ eq: [<.desktop, 1] }, { eq: [<.desk_here, 1] }] }, then: [{ set: [out, "${out},\"desktop\""] }] }
+            - return: ["[${out}]"]
+
+      # 1 while a desktop session runs.
+      - def:
+          name: desk_busy
+          access: public
+          return: i32
+          body:
+            - if: { condition: { peq: [<.hold, null] }, then: [{ return: [0] }] }
+            - return: [{ call: [<.hold.active] }]
+
+      # HY-20: looks again whether a desktop is there (login, logout) and
+      # tells Kontor when that changed.
+      - def:
+          name: check_desktop
+          access: public
+          args: [[announce, i32]]
+          body:
+            - if: { condition: { eq: [<.desktop, 0] }, then: [{ return }] }
+            # while a session runs the desktop is there
+            - if: { condition: { eq: [{ call: [<.desk_busy] }, 1] }, then: [{ return }] }
+            - decl: [now, i32, { call: [hypno.agent.desk_present] }]
+            - if: { condition: { eq: [now, <.desk_here] }, then: [{ return }] }
+            - set: [<.desk_here, now]
+            - call: [hypno.agent.log, "desktop ${now}"]
+            - if: { condition: { eq: [announce, 1] }, then: [{ call: [<.send, "{\"t\":\"caps\",\"caps\":${{ call: [<.caps] }}}"] }] }
 
       # Sends the hello; "welcome", "reject <reason>" or "lost".
       - def:
@@ -224,6 +257,7 @@
           access: public
           return: string
           body:
+            - call: [<.check_desktop, 0]
             - decl: [mach, string, { call: [hypno.wire.quote, <.machine] }]
             - decl: [sec, string, { call: [hypno.wire.quote, <.secret] }]
             - call: [<.send, "{\"t\":\"hello\",\"proto\":1,\"machine\":${mach},\"secret\":${sec},${{ call: [<.identity] }},\"caps\":${{ call: [<.caps] }}}"]
@@ -339,6 +373,7 @@
                   - call: [<.send, "{\"t\":\"status\",\"rq\":${rqn},${{ call: [hypno.sysinfo.status_fields] }},\"sessions\":${<.terms.len}}"]
                   - return: [0]
             - if: { condition: { eq: [kind, "term.open"] }, then: [{ call: [<.open_term, root] }, { return: [0] }] }
+            - if: { condition: { eq: [{ call: [kind.index_of, "desk."] }, 0] }, then: [{ call: [<.to_desk, kind, root] }, { return: [0] }] }
             - if: { condition: { eq: [{ call: [kind.index_of, "term."] }, 0] }, then: [{ call: [<.to_term, kind, root] }, { return: [0] }] }
             - if:
                 condition: { eq: [kind, "revoke"] }
@@ -421,12 +456,67 @@
                         - idx: [<.terms, idx, term]
                         - set: [idx, { +: [idx, 1] }]
 
+      # desk.open, desk.in, desk.ack, desk.close (HY-21 to HY-23).
+      - def:
+          name: to_desk
+          access: public
+          static_off: ["str_cmp"]
+          args: [[kind, string], [root, ref<json_node>]]
+          body:
+            - if: { condition: { peq: [<.hold, null] }, then: [{ set: [<.hold, { new: hypno.agent.DeskHold }] }] }
+            - decl: [sid, string, { call: [hypno.wire.text, root, "sid"] }]
+            - if:
+                condition: { eq: [kind, "desk.open"] }
+                then:
+                  - decl: [why, string, ""]
+                  - if: { condition: { or: [{ eq: [<.desktop, 0] }, { eq: [<.desk_here, 0] }] }, then: [{ set: [why, "denied"] }] }
+                  - if: { condition: { eq: [why.len, 0] }, then: [{ set: [why, { call: [<.hold.open, root, <.max_session_s] }] }] }
+                  - if:
+                      condition: { eq: [why.len, 0] }
+                      then:
+                        - call: [<.send, { call: [<.hold.opened] }]
+                      else:
+                        - call: [<.send, "{\"t\":\"desk.error\",\"sid\":${{ call: [hypno.wire.quote, sid] }},\"reason\":\"${why}\"}"]
+                  - { return }
+            - if: { condition: { neq: [sid, <.hold.sid] }, then: [{ return }] }
+            - if: { condition: { eq: [kind, "desk.in"] }, then: [{ call: [<.hold.input, root] }] }
+            - if:
+                condition: { eq: [kind, "desk.ack"] }
+                then:
+                  - decl: [num, i64, { call: [hypno.wire.number, root, "n"] }]
+                  - if: { condition: { and: [{ gt: [num, <.hold.acked] }, { le: [num, <.hold.sent] }] }, then: [{ set: [<.hold.acked, num] }] }
+            - if: { condition: { eq: [kind, "desk.close"] }, then: [{ call: [<.send, { call: [<.hold.finish, "closed"] }] }] }
+
+      # Frames of the desktop session, its end and expiry (HY-21).
+      - def:
+          name: pump_desk
+          access: public
+          body:
+            - if: { condition: { peq: [<.hold, null] }, then: [{ return }] }
+            - if: { condition: { eq: [{ call: [<.hold.active] }, 0] }, then: [{ return }] }
+            - if:
+                condition: { gt: [{ "/": [{ call: [time.now] }, 1000] }, <.hold.until] }
+                then:
+                  - call: [<.send, { call: [<.hold.finish, "expired"] }]
+                  - { return }
+            - if:
+                condition: { lt: [{ call: [<.hold.desk.pump] }, 0] }
+                then:
+                  - call: [<.send, { call: [<.hold.finish, "ended"] }]
+                  - { return }
+            - decl: [frame, string, { call: [<.hold.next_frame] }]
+            - if: { condition: { gt: [frame.len, 0] }, then: [{ call: [<.send, frame] }] }
+
       # Hangs every session up and waits for them (lost connection, revoke).
       - def:
           name: end_all
           access: public
           args: [[why, string]]
           body:
+            - if:
+                condition: { eq: [{ call: [<.desk_busy] }, 1] }
+                then:
+                  - call: [<.send, { call: [<.hold.finish, why] }]
             - while:
                 condition: { gt: [<.terms.len, 0] }
                 body:
@@ -475,7 +565,9 @@
                 condition: { eq: [<.online, 1] }
                 body:
                   - decl: [wait_ms, i32, 20]
-                  - if: { condition: { eq: [<.terms.len, 0] }, then: [{ set: [wait_ms, 200] }] }
+                  - decl: [busy, i32, <.terms.len]
+                  - if: { condition: { eq: [{ call: [<.desk_busy] }, 1] }, then: [{ set: [wait_ms, 5] }, { set: [busy, 1] }] }
+                  - if: { condition: { eq: [busy, 0] }, then: [{ set: [wait_ms, 200] }] }
                   - decl: [msg, string, { call: [<.next, wait_ms] }]
                   - if:
                       condition: { and: [{ neq: [msg, null] }, { gt: [msg.len, 0] }] }
@@ -486,9 +578,11 @@
                               - call: [ws.close, <.conn]
                               - return: [3]
                   - call: [<.pump]
+                  - call: [<.pump_desk]
                   - if:
                       condition: { gt: [{ -: [{ call: [time.mono_ms] }, <.last_ping] }, 20000] }
                       then:
+                        - call: [<.check_desktop, 1]
                         - call: [<.send, "{\"t\":\"ping\"}"]
                         - set: [<.last_ping, { call: [time.mono_ms] }]
             - call: [hypno.agent.log, "connection lost"]

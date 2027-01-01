@@ -1,0 +1,451 @@
+# hypno.dbus — the connection to the session bus (HY-20): address, SASL
+# EXTERNAL login, Hello, method calls with their replies, and the
+# PipeWireStreamAdded signal of GNOME's screen cast.  One call at a time.
+
+- namespace: hypno.dbus
+
+- import: "dbus.aiml"
+
+- extern: "C"
+  defs:
+    - def: { name: socket, args: [[domain, i32], [kind, i32], [proto, i32]], return: i32 }
+    - def: { name: __connect, args: [[fdn, i32], [addr, ptr], [len, i32]], return: i32 }
+    - def: { name: getuid, args: [], return: i32 }
+    - def: { name: read, args: [[fdn, i32], [dst, ptr], [cnt, i64]], return: i64 }
+    - def: { name: write, args: [[fdn, i32], [src, ptr], [cnt, i64]], return: i64 }
+    - def: { name: poll, args: [[fds, ptr], [nfds, i64], [tmo, i32]], return: i32 }
+    - def: { name: close, args: [[fdn, i32]], return: i32 }
+
+# A method call: where it goes and what it is.
+- model:
+    name: Call
+    fields:
+      - [dest, string, ""]
+      - [path, string, ""]
+      - [iface, string, ""]
+      - [member, string, ""]
+      - [sig, string, ""]
+
+- class:
+    name: Bus
+    members:
+      - [fdn, i32, -1, { access: public }]
+      - [serial, i64, 0]
+      - [inbox, list<i32>, []]
+      # the last error in words ("" none)
+      - [problem, string, "", { access: public }]
+      # the body of the last reply
+      - [reply, ptr<hypno.dbus.Reader>, null, { access: public }]
+      - [reply_sig, string, "", { access: public }]
+      # the last PipeWireStreamAdded: the stream's path and PipeWire node
+      - [node, i64, -1, { access: public }]
+      - [node_path, string, "", { access: public }]
+      # the message take() found
+      - [got_kind, i32, 0]
+      - [got_reply_to, i64, 0]
+      - [got_member, string, ""]
+      - [got_path, string, ""]
+      - [got_error, string, ""]
+      - [got_sig, string, ""]
+      - [got_body, list<i32>, []]
+    methods:
+      # The socket path of the session bus: DBUS_SESSION_BUS_ADDRESS
+      # (unix:path=... or unix:abstract=...), else $XDG_RUNTIME_DIR/bus.
+      # An abstract name comes back with a leading "@".
+      - def:
+          name: address
+          access: public
+          return: string
+          body:
+            - decl: [envm, map<string:string>, sys.env]
+            - decl: [addr, string, ""]
+            - if: { condition: { call: [envm.has, "DBUS_SESSION_BUS_ADDRESS"] }, then: [{ set: [addr, { call: [envm.get, "DBUS_SESSION_BUS_ADDRESS"] }] }] }
+            - decl: [parts, list<string>, { call: [addr.split, ";"] }]
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, parts.len] }
+                body:
+                  - decl: [one, string, { at: [parts, num] }]
+                  - decl: [keys, list<string>, { call: [one.split, ","] }]
+                  - decl: [kidx, i32, 0]
+                  - while:
+                      condition: { lt: [kidx, keys.len] }
+                      body:
+                        - decl: [pair, string, { at: [keys, kidx] }]
+                        - if: { condition: { eq: [{ call: [pair.index_of, "unix:path="] }, 0] }, then: [{ return: [{ call: [pair.substr, 10] }] }] }
+                        - if: { condition: { eq: [{ call: [pair.index_of, "path="] }, 0] }, then: [{ return: [{ call: [pair.substr, 5] }] }] }
+                        - if: { condition: { eq: [{ call: [pair.index_of, "unix:abstract="] }, 0] }, then: [{ return: ["@${{ call: [pair.substr, 14] }}"] }] }
+                        - set: [kidx, { +: [kidx, 1] }]
+                  - set: [num, { +: [num, 1] }]
+            - decl: [run, string, ""]
+            - if: { condition: { call: [envm.has, "XDG_RUNTIME_DIR"] }, then: [{ set: [run, { call: [envm.get, "XDG_RUNTIME_DIR"] }] }] }
+            - if: { condition: { eq: [run.len, 0] }, then: [{ set: [run, "/run/user/${{ call: [getuid] }}"] }] }
+            - return: ["${run}/bus"]
+
+      - def:
+          name: send_bytes
+          access: public
+          args: [[data, list<i32>]]
+          return: i32
+          body:
+            - if: { condition: { lt: [<.fdn, 0] }, then: [{ return: [-1] }] }
+            - decl: [from, i32, 0]
+            - while:
+                condition: { lt: [from, data.len] }
+                body:
+                  - decl: [raw, buffer<u8>]
+                  - call: [raw.alloc, { +: [{ -: [data.len, from] }, 8] }]
+                  - decl: [num, i32, from]
+                  - while:
+                      condition: { lt: [num, data.len] }
+                      body:
+                        - call: [raw.write, { at: [data, num] }, u8]
+                        - set: [num, { +: [num, 1] }]
+                  - decl: [wrote, i64, { call: [write, <.fdn, { call: [raw.ptr] }, { cast: [{ -: [data.len, from] }, i64] }] }]
+                  - if: { condition: { le: [wrote, 0] }, then: [{ return: [-1] }] }
+                  - set: [from, { +: [from, { cast: [wrote, i32] }] }]
+            - return: [0]
+
+      # Reads what is there within `wait_ms` into the inbox; -1 at the end
+      # of the connection.
+      - def:
+          name: fill
+          access: public
+          args: [[wait_ms, i32]]
+          return: i32
+          body:
+            - decl: [pfd, buffer<u8>]
+            - call: [pfd.alloc, 8]
+            - call: [pfd.write, <.fdn, i32]
+            - call: [pfd.write, 1, u16]
+            - call: [pfd.write, 0, u16]
+            - if: { condition: { le: [{ call: [poll, { call: [pfd.ptr] }, 1, wait_ms] }, 0] }, then: [{ return: [0] }] }
+            - decl: [chunk, buffer<u8>]
+            - call: [chunk.alloc, 65536]
+            # zero() makes all of it readable with at (read fills it through ptr)
+            - call: [chunk.zero]
+            - decl: [got, i64, { call: [read, <.fdn, { call: [chunk.ptr] }, 65536] }]
+            - if: { condition: { le: [got, 0] }, then: [{ return: [-1] }] }
+            - decl: [num, i32, 0]
+            - decl: [count, i32, { cast: [got, i32] }]
+            - while:
+                condition: { lt: [num, count] }
+                body:
+                  - call: [<.inbox.push, { cast: [{ at: [chunk, num] }, i32] }]
+                  - set: [num, { +: [num, 1] }]
+            - return: [count]
+
+      # Connects and logs in; "" or what went wrong.
+      - def:
+          name: open
+          access: public
+          return: string
+          body:
+            - decl: [path, string, { call: [<.address] }]
+            - decl: [name, list<i32>, { call: [hypno.dbus.bytes_of, path] }]
+            - if: { condition: { gt: [name.len, 100] }, then: [{ return: ["dbus: address too long"] }] }
+            - decl: [addr, buffer<u8>]
+            - call: [addr.alloc, 112]
+            - call: [addr.write, 1, u16]
+            - decl: [num, i32, 0]
+            - decl: [abstract, i32, 0]
+            - if: { condition: { eq: [{ call: [path.index_of, "@"] }, 0] }, then: [{ set: [abstract, 1] }] }
+            - while:
+                condition: { lt: [num, name.len] }
+                body:
+                  - decl: [val, i32, { at: [name, num] }]
+                  # an abstract socket name starts with a NUL instead of "@"
+                  - if: { condition: { and: [{ eq: [num, 0] }, { eq: [abstract, 1] }] }, then: [{ set: [val, 0] }] }
+                  - call: [addr.write, val, u8]
+                  - set: [num, { +: [num, 1] }]
+            - call: [addr.write, 0, u8]
+            - decl: [len, i32, { +: [2, name.len] }]
+            - if: { condition: { eq: [abstract, 0] }, then: [{ set: [len, { +: [len, 1] }] }] }
+            - set: [<.fdn, { call: [socket, 1, 1, 0] }]
+            - if: { condition: { lt: [<.fdn, 0] }, then: [{ return: ["dbus: no socket"] }] }
+            - if: { condition: { lt: [{ call: [__connect, <.fdn, { call: [addr.ptr] }, len] }, 0] }, then: [{ call: [<.close] }, { return: ["dbus: cannot reach ${path}"] }] }
+            # SASL EXTERNAL with the uid in hex digits of its decimal text
+            - decl: [uid, string, "${{ call: [getuid] }}"]
+            - decl: [digits, list<i32>, { call: [hypno.dbus.bytes_of, uid] }]
+            - decl: [hexd, string, "0123456789abcdef"]
+            - decl: [hex, string, ""]
+            - set: [num, 0]
+            - while:
+                condition: { lt: [num, digits.len] }
+                body:
+                  - decl: [code, i32, { at: [digits, num] }]
+                  - set: [hex, "${hex}${{ call: [hexd.substr, { /: [code, 16] }, 1] }}${{ call: [hexd.substr, { \"%\": [code, 16] }, 1] }}"]
+                  - set: [num, { +: [num, 1] }]
+            - decl: [hello, list<i32>, [0]]
+            - decl: [line, list<i32>, { call: [hypno.dbus.bytes_of, "AUTH EXTERNAL ${hex}\r\n"] }]
+            - set: [num, 0]
+            - while:
+                condition: { lt: [num, line.len] }
+                body:
+                  - call: [hello.push, { at: [line, num] }]
+                  - set: [num, { +: [num, 1] }]
+            - if: { condition: { lt: [{ call: [<.send_bytes, hello] }, 0] }, then: [{ call: [<.close] }, { return: ["dbus: cannot write"] }] }
+            - decl: [deadline, i64, { +: [{ call: [time.mono_ms] }, 5000] }]
+            - decl: [ended, i32, -1]
+            - while:
+                condition: { and: [{ lt: [ended, 0] }, { lt: [{ call: [time.mono_ms] }, deadline] }] }
+                body:
+                  - if: { condition: { lt: [{ call: [<.fill, 200] }, 0] }, then: [{ call: [<.close] }, { return: ["dbus: login refused"] }] }
+                  - set: [num, 1]
+                  - while:
+                      condition: { lt: [num, <.inbox.len] }
+                      body:
+                        - if: { condition: { and: [{ eq: [{ at: [<.inbox, { -: [num, 1] }] }, 13] }, { eq: [{ at: [<.inbox, num] }, 10] }] }, then: [{ set: [ended, num] }, { set: [num, <.inbox.len] }] }
+                        - set: [num, { +: [num, 1] }]
+            - if: { condition: { lt: [ended, 2] }, then: [{ call: [<.close] }, { return: ["dbus: no answer to the login"] }] }
+            - if: { condition: { or: [{ neq: [{ at: [<.inbox, 0] }, 79] }, { neq: [{ at: [<.inbox, 1] }, 75] }] }, then: [{ call: [<.close] }, { return: ["dbus: login refused"] }] }
+            - call: [<.drop_front, { +: [ended, 1] }]
+            - call: [<.send_bytes, { call: [hypno.dbus.bytes_of, "BEGIN\r\n"] }]
+            - decl: [call, hypno.dbus.Call]
+            - set: [call.dest, "org.freedesktop.DBus"]
+            - set: [call.path, "/org/freedesktop/DBus"]
+            - set: [call.iface, "org.freedesktop.DBus"]
+            - set: [call.member, "Hello"]
+            - decl: [none, ptr<hypno.dbus.Wire>, { new: hypno.dbus.Wire }]
+            - if: { condition: { eq: [{ call: [<.call, call, none, 5000] }, 0] }, then: [{ call: [<.close] }, { return: ["dbus: ${<.problem}"] }] }
+            - return: [""]
+
+      - def:
+          name: close
+          access: public
+          body:
+            - if: { condition: { ge: [<.fdn, 0] }, then: [{ call: [close, <.fdn] }] }
+            - set: [<.fdn, -1]
+            - call: [<.inbox.clear]
+
+      - def:
+          name: drop_front
+          args: [[count, i32]]
+          body:
+            - decl: [rest, list<i32>, []]
+            - decl: [num, i32, count]
+            - while:
+                condition: { lt: [num, <.inbox.len] }
+                body:
+                  - call: [rest.push, { at: [<.inbox, num] }]
+                  - set: [num, { +: [num, 1] }]
+            - call: [<.inbox.clear]
+            - set: [num, 0]
+            - while:
+                condition: { lt: [num, rest.len] }
+                body:
+                  - call: [<.inbox.push, { at: [rest, num] }]
+                  - set: [num, { +: [num, 1] }]
+
+      # Sends method call `call` with body `body`; returns its serial.
+      - def:
+          name: send_call
+          access: public
+          args: [[call, hypno.dbus.Call], [body, ptr<hypno.dbus.Wire>]]
+          return: i64
+          body:
+            - set: [<.serial, { +: [<.serial, 1] }]
+            - decl: [msg, ptr<hypno.dbus.Wire>, { new: hypno.dbus.Wire }]
+            - call: [msg.byte, 108]
+            - call: [msg.byte, 1]
+            - call: [msg.byte, 0]
+            - call: [msg.byte, 1]
+            - call: [msg.uint, body.data.len]
+            - call: [msg.uint, <.serial]
+            - decl: [fields, i32, { call: [msg.open_array, 8] }]
+            - call: [msg.pad, 8]
+            - call: [msg.byte, 1]
+            - call: [msg.sig, "o"]
+            - call: [msg.text, call.path]
+            - call: [msg.pad, 8]
+            - call: [msg.byte, 2]
+            - call: [msg.sig, "s"]
+            - call: [msg.text, call.iface]
+            - call: [msg.pad, 8]
+            - call: [msg.byte, 3]
+            - call: [msg.sig, "s"]
+            - call: [msg.text, call.member]
+            - call: [msg.pad, 8]
+            - call: [msg.byte, 6]
+            - call: [msg.sig, "s"]
+            - call: [msg.text, call.dest]
+            - if:
+                condition: { gt: [call.sig.len, 0] }
+                then:
+                  - call: [msg.pad, 8]
+                  - call: [msg.byte, 8]
+                  - call: [msg.sig, "g"]
+                  - call: [msg.sig, call.sig]
+            - call: [msg.close_array, fields, 8]
+            - call: [msg.pad, 8]
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, body.data.len] }
+                body:
+                  - call: [msg.data.push, { at: [body.data, num] }]
+                  - set: [num, { +: [num, 1] }]
+            - if: { condition: { lt: [{ call: [<.send_bytes, msg.data] }, 0] }, then: [{ set: [<.problem, "connection lost"] }, { return: [-1] }] }
+            - return: [<.serial]
+
+      # Takes one complete message out of the inbox into got_*; 0 when
+      # none is complete yet.
+      - def:
+          name: take
+          access: public
+          static_off: ["str_cmp"]
+          return: i32
+          body:
+            - if: { condition: { lt: [<.inbox.len, 16] }, then: [{ return: [0] }] }
+            - decl: [head, ptr<hypno.dbus.Reader>, { new: hypno.dbus.Reader }]
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, 16] }
+                body:
+                  - call: [head.data.push, { at: [<.inbox, num] }]
+                  - set: [num, { +: [num, 1] }]
+            - set: [head.pos, 4]
+            - decl: [body_len, i32, { cast: [{ call: [head.uint] }, i32] }]
+            - call: [head.uint]
+            - decl: [fields_len, i32, { cast: [{ call: [head.uint] }, i32] }]
+            - decl: [fields_end, i32, { +: [16, fields_len] }]
+            - decl: [body_at, i32, fields_end]
+            - while:
+                condition: { neq: [{ "%": [body_at, 8] }, 0] }
+                body:
+                  - set: [body_at, { +: [body_at, 1] }]
+            - decl: [total, i32, { +: [body_at, body_len] }]
+            - if: { condition: { lt: [<.inbox.len, total] }, then: [{ return: [0] }] }
+            - decl: [msg, ptr<hypno.dbus.Reader>, { new: hypno.dbus.Reader }]
+            - set: [num, 0]
+            - while:
+                condition: { lt: [num, body_at] }
+                body:
+                  - call: [msg.data.push, { at: [<.inbox, num] }]
+                  - set: [num, { +: [num, 1] }]
+            - set: [<.got_kind, { at: [<.inbox, 1] }]
+            - set: [<.got_reply_to, 0]
+            - set: [<.got_member, ""]
+            - set: [<.got_path, ""]
+            - set: [<.got_error, ""]
+            - set: [<.got_sig, ""]
+            - set: [msg.pos, 16]
+            - while:
+                condition: { and: [{ lt: [msg.pos, fields_end] }, { eq: [msg.fault, 0] }] }
+                body:
+                  - call: [msg.align, 8]
+                  - decl: [code, i32, 0]
+                  - if: { condition: { lt: [msg.pos, fields_end] }, then: [{ set: [code, { call: [msg.byte] }] }] }
+                  - decl: [kind, string, ""]
+                  - if: { condition: { gt: [code, 0] }, then: [{ set: [kind, { call: [msg.sig] }] }] }
+                  - if:
+                      condition: { or: [{ eq: [kind, "s"] }, { eq: [kind, "o"] }] }
+                      then:
+                        - decl: [val, string, { call: [msg.text] }]
+                        - if: { condition: { eq: [code, 1] }, then: [{ set: [<.got_path, val] }] }
+                        - if: { condition: { eq: [code, 3] }, then: [{ set: [<.got_member, val] }] }
+                        - if: { condition: { eq: [code, 4] }, then: [{ set: [<.got_error, val] }] }
+                      else:
+                        - if:
+                            condition: { eq: [kind, "u"] }
+                            then:
+                              - decl: [num_val, i64, { call: [msg.uint] }]
+                              - if: { condition: { eq: [code, 5] }, then: [{ set: [<.got_reply_to, num_val] }] }
+                            else:
+                              - if:
+                                  condition: { eq: [kind, "g"] }
+                                  then:
+                                    - decl: [sig_val, string, { call: [msg.sig] }]
+                                    - if: { condition: { eq: [code, 8] }, then: [{ set: [<.got_sig, sig_val] }] }
+                                  else:
+                                    - if: { condition: { gt: [kind.len, 0] }, then: [{ call: [msg.skip, kind, 0] }] }
+            - call: [<.got_body.clear]
+            - set: [num, body_at]
+            - while:
+                condition: { lt: [num, total] }
+                body:
+                  - call: [<.got_body.push, { at: [<.inbox, num] }]
+                  - set: [num, { +: [num, 1] }]
+            - call: [<.drop_front, total]
+            - return: [1]
+
+      # A reader over the body of the message take() found.
+      - def:
+          name: body_reader
+          access: public
+          return: ptr<hypno.dbus.Reader>
+          body:
+            - decl: [out, ptr<hypno.dbus.Reader>, { new: hypno.dbus.Reader }]
+            - decl: [num, i32, 0]
+            - while:
+                condition: { lt: [num, <.got_body.len] }
+                body:
+                  - call: [out.data.push, { at: [<.got_body, num] }]
+                  - set: [num, { +: [num, 1] }]
+            - return: [out]
+
+      # Handles a signal take() found (PipeWireStreamAdded).
+      - def:
+          name: on_signal
+          static_off: ["str_cmp"]
+          body:
+            - if:
+                condition: { eq: [<.got_member, "PipeWireStreamAdded"] }
+                then:
+                  - decl: [rdr, ptr<hypno.dbus.Reader>, { call: [<.body_reader] }]
+                  - set: [<.node, { call: [rdr.uint] }]
+                  - set: [<.node_path, "${<.got_path}"]
+
+      # Calls and waits up to `wait_ms` for the answer: 1 with the reply
+      # in `reply`, 0 with `problem`.
+      - def:
+          name: call
+          access: public
+          args: [[call, hypno.dbus.Call], [body, ptr<hypno.dbus.Wire>], [wait_ms, i32]]
+          return: i32
+          body:
+            - decl: [want, i64, { call: [<.send_call, call, body] }]
+            - if: { condition: { lt: [want, 0] }, then: [{ return: [0] }] }
+            - decl: [deadline, i64, { +: [{ call: [time.mono_ms] }, wait_ms] }]
+            - while:
+                condition: { lt: [{ call: [time.mono_ms] }, deadline] }
+                body:
+                  - while:
+                      condition: { eq: [{ call: [<.take] }, 1] }
+                      body:
+                        - if: { condition: { eq: [<.got_kind, 4] }, then: [{ call: [<.on_signal] }] }
+                        - if:
+                            condition: { and: [{ eq: [<.got_reply_to, want] }, { eq: [<.got_kind, 2] }] }
+                            then:
+                              - set: [<.reply, { call: [<.body_reader] }]
+                              - set: [<.reply_sig, "${<.got_sig}"]
+                              - return: [1]
+                        - if:
+                            condition: { and: [{ eq: [<.got_reply_to, want] }, { eq: [<.got_kind, 3] }] }
+                            then:
+                              - decl: [why, string, "${<.got_error}"]
+                              - if:
+                                  condition: { eq: [<.got_sig, "s"] }
+                                  then:
+                                    - decl: [rdr, ptr<hypno.dbus.Reader>, { call: [<.body_reader] }]
+                                    - set: [why, "${why}: ${{ call: [rdr.text] }}"]
+                              - set: [<.problem, why]
+                              - return: [0]
+                  - if: { condition: { lt: [{ call: [<.fill, 100] }, 0] }, then: [{ set: [<.problem, "connection lost"] }, { return: [0] }] }
+            - set: [<.problem, "no answer to ${call.member}"]
+            - return: [0]
+
+      # Reads signals for up to `wait_ms`.
+      - def:
+          name: listen
+          access: public
+          args: [[wait_ms, i32]]
+          body:
+            - decl: [deadline, i64, { +: [{ call: [time.mono_ms] }, wait_ms] }]
+            - while:
+                condition: { lt: [{ call: [time.mono_ms] }, deadline] }
+                body:
+                  - while:
+                      condition: { eq: [{ call: [<.take] }, 1] }
+                      body:
+                        - if: { condition: { eq: [<.got_kind, 4] }, then: [{ call: [<.on_signal] }] }
+                  - if: { condition: { lt: [{ call: [<.fill, 50] }, 0] }, then: [{ return }] }

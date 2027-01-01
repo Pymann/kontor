@@ -1,0 +1,172 @@
+# hypno.agent — the desktop part of hypnod (doc/spec/hypno.md HY-20 to
+# HY-25): whether this machine has a desktop to offer, and the one desktop
+# session an operator may hold.  Frames go out only as fast as the
+# operator acknowledges them (at most two on the way).
+
+- namespace: hypno.agent
+
+- import: "wire.aiml"
+- import: "desk.aiml"
+
+# A log line like hypno.agent.log (HY-12), for the desktop.
+- def:
+    name: desk_log
+    args: [[line, string]]
+    body:
+      - decl: [stamp, string, { call: [time.format_utc, { call: [time.now] }] }]
+      - print: ["${stamp} hypnod: ${line}"]
+
+# 1 when GNOME's remote desktop interface is on the session bus (HY-20).
+- def:
+    name: desk_present
+    return: i32
+    body:
+      - decl: [bus, ptr<hypno.dbus.Bus>, { new: hypno.dbus.Bus }]
+      - decl: [err, string, { call: [bus.open] }]
+      - if: { condition: { gt: [err.len, 0] }, then: [{ return: [0] }] }
+      - decl: [args, ptr<hypno.dbus.Wire>, { new: hypno.dbus.Wire }]
+      - call: [args.text, "org.gnome.Mutter.RemoteDesktop"]
+      - decl: [call, hypno.dbus.Call, { call: [hypno.desk.mutter_call, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", "s"] }]
+      - decl: [found, i32, 0]
+      - if:
+          condition: { eq: [{ call: [bus.call, call, args, 2000] }, 1] }
+          then:
+            - if: { condition: { gt: [{ call: [bus.reply.uint] }, 0] }, then: [{ set: [found, 1] }] }
+      - call: [bus.close]
+      - return: [found]
+
+# The desktop session the agent holds (HY-21).
+- class:
+    name: DeskHold
+    members:
+      - [desk, ptr<hypno.desk.Desk>, null, { access: public }]
+      - [sid, string, "", { access: public }]
+      - [who, string, "", { access: public }]
+      - [until, i64, 0, { access: public }]
+      - [sent, i64, 0, { access: public }]
+      - [acked, i64, 0, { access: public }]
+    methods:
+      - def:
+          name: active
+          access: public
+          return: i32
+          body:
+            - if: { condition: { eq: [<.sid.len, 0] }, then: [{ return: [0] }] }
+            - return: [1]
+
+      # desk.open {sid, who, until, w, fps, q, flip}: "" and the opened frame's
+      # fields in `info`, or the reason it was refused.
+      - def:
+          name: open
+          access: public
+          args: [[root, ref<json_node>], [max_s, i64]]
+          return: string
+          body:
+            - decl: [sid, string, { call: [hypno.wire.text, root, "sid"] }]
+            - decl: [until, i64, { call: [hypno.wire.number, root, "until"] }]
+            - decl: [now_s, i64, { "/": [{ call: [time.now] }, 1000] }]
+            - if: { condition: { eq: [{ call: [hypno.wire.good_id, sid] }, 0] }, then: [{ return: ["sid"] }] }
+            - if: { condition: { gt: [<.sid.len, 0] }, then: [{ return: ["busy"] }] }
+            - if: { condition: { or: [{ le: [until, now_s] }, { gt: [until, { +: [now_s, max_s] }] }] }, then: [{ return: ["expiry"] }] }
+            - decl: [wide, i32, { cast: [{ call: [hypno.wire.number, root, "w"] }, i32] }]
+            - if: { condition: { or: [{ lt: [wide, 160] }, { gt: [wide, 3840] }] }, then: [{ set: [wide, 1280] }] }
+            - decl: [fps, i32, { cast: [{ call: [hypno.wire.number, root, "fps"] }, i32] }]
+            - if: { condition: { or: [{ lt: [fps, 1] }, { gt: [fps, 30] }] }, then: [{ set: [fps, 10] }] }
+            - decl: [quality, i32, { cast: [{ call: [hypno.wire.number, root, "q"] }, i32] }]
+            - if: { condition: { or: [{ lt: [quality, 10] }, { gt: [quality, 95] }] }, then: [{ set: [quality, 60] }] }
+            - set: [<.desk, { new: hypno.desk.Desk }]
+            - if: { condition: { eq: [{ call: [hypno.wire.number, root, "flip"] }, 1] }, then: [{ set: [<.desk.flip, 1] }] }
+            - decl: [err, string, { call: [<.desk.start, wide, fps, quality] }]
+            - if:
+                condition: { gt: [err.len, 0] }
+                then:
+                  - call: [hypno.agent.desk_log, "desktop ${sid} refused: ${err}"]
+                  - set: [<.desk, null]
+                  # GNOME refuses while the screen is locked (HY-24)
+                  - if: { condition: { ge: [{ call: [err.index_of, "inhibited"] }, 0] }, then: [{ return: ["locked"] }] }
+                  - if: { condition: { ge: [{ call: [err.index_of, "gst-launch"] }, 0] }, then: [{ return: ["nogst"] }] }
+                  - return: ["start"]
+            - set: [<.sid, sid]
+            - set: [<.who, { call: [hypno.wire.text, root, "who"] }]
+            - set: [<.until, until]
+            - set: [<.sent, 0]
+            - set: [<.acked, 0]
+            - call: [hypno.agent.desk_log, "desktop ${sid} opened for ${<.who} (${<.desk.width}x${<.desk.height}, frames ${<.desk.out_w}x${<.desk.out_h})"]
+            - return: [""]
+
+      # The desk.opened frame.
+      - def:
+          name: opened
+          access: public
+          return: string
+          body:
+            - return: ["{\"t\":\"desk.opened\",\"sid\":${{ call: [hypno.wire.quote, <.sid] }},\"w\":${<.desk.width},\"h\":${<.desk.height},\"fw\":${<.desk.out_w},\"fh\":${<.desk.out_h}}"]
+
+      # desk.in {k, x, y, b, down, n, sym} (HY-22); x and y in 0..10000.
+      - def:
+          name: input
+          access: public
+          static_off: ["str_cmp"]
+          args: [[root, ref<json_node>]]
+          body:
+            - if: { condition: { peq: [<.desk, null] }, then: [{ return }] }
+            - decl: [kind, string, { call: [hypno.wire.text, root, "k"] }]
+            - decl: [down, i32, { cast: [{ call: [hypno.wire.number, root, "down"] }, i32] }]
+            - if:
+                condition: { eq: [kind, "move"] }
+                then:
+                  - decl: [pos_x, f64, { /: [{ cast: [{ call: [hypno.wire.number, root, "x"] }, f64] }, 10000.0] }]
+                  - decl: [pos_y, f64, { /: [{ cast: [{ call: [hypno.wire.number, root, "y"] }, f64] }, 10000.0] }]
+                  - if: { condition: { lt: [pos_x, 0.0] }, then: [{ set: [pos_x, 0.0] }] }
+                  - if: { condition: { gt: [pos_x, 1.0] }, then: [{ set: [pos_x, 1.0] }] }
+                  - if: { condition: { lt: [pos_y, 0.0] }, then: [{ set: [pos_y, 0.0] }] }
+                  - if: { condition: { gt: [pos_y, 1.0] }, then: [{ set: [pos_y, 1.0] }] }
+                  - call: [<.desk.pointer, pos_x, pos_y]
+            - if:
+                condition: { eq: [kind, "btn"] }
+                then:
+                  - decl: [code, i32, { cast: [{ call: [hypno.wire.number, root, "b"] }, i32] }]
+                  # only the three mouse buttons
+                  - if: { condition: { and: [{ ge: [code, 272] }, { le: [code, 274] }] }, then: [{ call: [<.desk.button, code, down] }] }
+            - if:
+                condition: { eq: [kind, "scroll"] }
+                then:
+                  - decl: [steps, i32, { cast: [{ call: [hypno.wire.number, root, "n"] }, i32] }]
+                  - if: { condition: { lt: [steps, -20] }, then: [{ set: [steps, -20] }] }
+                  - if: { condition: { gt: [steps, 20] }, then: [{ set: [steps, 20] }] }
+                  - call: [<.desk.scroll, steps]
+            - if:
+                condition: { eq: [kind, "key"] }
+                then:
+                  - decl: [sym, i64, { call: [hypno.wire.number, root, "sym"] }]
+                  - if: { condition: { and: [{ gt: [sym, 0] }, { lt: [sym, 16777216] }] }, then: [], else: [{ set: [sym, 0] }] }
+                  - if: { condition: { gt: [sym, 0] }, then: [{ call: [<.desk.key, sym, down] }] }
+
+      # The next frame to send ("" none): the newest frame, when fewer than
+      # two are unacknowledged.
+      - def:
+          name: next_frame
+          access: public
+          return: string
+          body:
+            - if: { condition: { peq: [<.desk, null] }, then: [{ return: [""] }] }
+            - if: { condition: { ge: [{ -: [<.sent, <.acked] }, 2] }, then: [{ return: [""] }] }
+            - if: { condition: { eq: [<.desk.frame.len, 0] }, then: [{ return: [""] }] }
+            - set: [<.sent, { +: [<.sent, 1] }]
+            - decl: [out, string, "{\"t\":\"desk.frame\",\"sid\":${{ call: [hypno.wire.quote, <.sid] }},\"n\":${<.sent},\"d\":\"${<.desk.frame}\"}"]
+            - set: [<.desk.frame, ""]
+            - return: [out]
+
+      # Ends the session; the desk.exit frame.
+      - def:
+          name: finish
+          access: public
+          args: [[why, string]]
+          return: string
+          body:
+            - if: { condition: { peq: [<.desk, null] }, then: [], else: [{ call: [<.desk.stop] }] }
+            - set: [<.desk, null]
+            - decl: [out, string, "{\"t\":\"desk.exit\",\"sid\":${{ call: [hypno.wire.quote, <.sid] }},\"reason\":\"${why}\"}"]
+            - call: [hypno.agent.desk_log, "desktop ${<.sid} ended (${why})"]
+            - set: [<.sid, ""]
+            - return: [out]

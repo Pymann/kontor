@@ -144,3 +144,69 @@
             - set: [out, { "*": [out, 2] }]
             - set: [num, { +: [num, 1] }]
       - return: [out]
+
+# Bytes of base64 `data` as a buffer, for gl.decode_texture (the desktop
+# frames, HA-10): one pass over the text's bytes with a lookup table.
+- def:
+    name: b64_buffer
+    args: [[data, string]]
+    return: buffer<u8>
+    body:
+      - decl: [alphabet, string, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"]
+      - decl: [table, list<i32>, []]
+      - decl: [num, i32, 0]
+      - while:
+          condition: { lt: [num, 256] }
+          body:
+            - call: [table.push, -1]
+            - set: [num, { +: [num, 1] }]
+      - decl: [abc, buffer<u8>]
+      - call: [abc.alloc, 72]
+      - call: [abc.write_string, alphabet]
+      - set: [num, 0]
+      - while:
+          condition: { lt: [num, 64] }
+          body:
+            - idx: [table, { cast: [{ at: [abc, num] }, i32] }, num]
+            - set: [num, { +: [num, 1] }]
+      - decl: [src, buffer<u8>]
+      - call: [src.alloc, { +: [data.len, 8] }]
+      - call: [src.write_string, data]
+      - decl: [out, buffer<u8>]
+      - call: [out.alloc, { +: [{ /: [{ "*": [data.len, 3] }, 4] }, 4] }]
+      - decl: [acc, i32, 0]
+      - decl: [bits, i32, 0]
+      - set: [num, 0]
+      - while:
+          condition: { lt: [num, data.len] }
+          body:
+            - decl: [val, i32, { at: [table, { cast: [{ at: [src, num] }, i32] }] }]
+            - if:
+                condition: { ge: [val, 0] }
+                then:
+                  - set: [acc, { +: [{ "*": [{ "%": [acc, 256] }, 64] }, val] }]
+                  - set: [bits, { +: [bits, 6] }]
+                  - if:
+                      condition: { ge: [bits, 8] }
+                      then:
+                        - set: [bits, { -: [bits, 8] }]
+                        - decl: [shift, i32, 1]
+                        - if: { condition: { eq: [bits, 2] }, then: [{ set: [shift, 4] }] }
+                        - if: { condition: { eq: [bits, 4] }, then: [{ set: [shift, 16] }] }
+                        - call: [out.write, { "%": [{ /: [acc, shift] }, 256] }, u8]
+            - set: [num, { +: [num, 1] }]
+      - return: [out]
+
+# The base64 picture of a desk.frame: Kontor writes "d" last and base64
+# needs no escapes, so it is cut out directly (field() would walk 100 KB
+# one character at a time).
+- def:
+    name: tail_string
+    args: [[text, string], [key, string]]
+    return: string
+    body:
+      - decl: [pos, i32, { call: [hypno.frame.value_at, text, key] }]
+      - if: { condition: { lt: [pos, 0] }, then: [{ return: [""] }] }
+      - decl: [size, i32, { -: [{ -: [text.len, pos] }, 3] }]
+      - if: { condition: { le: [size, 0] }, then: [{ return: [""] }] }
+      - return: [{ call: [text.substr, { +: [pos, 1] }, size] }]

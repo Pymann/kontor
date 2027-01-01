@@ -1,6 +1,6 @@
 # hypnod — the Hypno machine agent (doc/spec/hypno.md, stage 1).
 #
-#   hypnod enroll <state-dir> <kontor-url> <code> [--name <n>] [--ca <file>] [--allow-terminal]
+#   hypnod enroll <state-dir> <kontor-url> <code> [--name <n>] [--ca <file>] [--allow-terminal] [--allow-desktop]
 #   hypnod run <state-dir>
 #   hypnod qr <host:port> <token-file> [--svg <file>]
 #   hypnod version
@@ -15,7 +15,7 @@
     name: usage
     return: i32
     body:
-      - print: ["usage: hypnod enroll <state-dir> <kontor-url> <code> [--name <n>] [--ca <file>] [--allow-terminal]"]
+      - print: ["usage: hypnod enroll <state-dir> <kontor-url> <code> [--name <n>] [--ca <file>] [--allow-terminal] [--allow-desktop]"]
       - print: ["       hypnod run <state-dir>"]
       - print: ["       hypnod qr <host:port> <token-file> [--svg <file>]"]
       - print: ["       hypnod version"]
@@ -35,6 +35,7 @@
       - decl: [code, string, { call: [sys.get_arg, 4] }]
       - set: [agent.name, { call: [hypno.sysinfo.host] }]
       - decl: [allow, string, "false"]
+      - decl: [desk, string, "false"]
       - decl: [idx, i32, 5]
       - while:
           condition: { lt: [idx, count] }
@@ -45,16 +46,20 @@
                 then:
                   - set: [allow, "true"]
                 else:
-                  - if: { condition: { ge: [{ +: [idx, 1] }, count] }, then: [{ return: [{ call: [usage] }] }] }
-                  - set: [idx, { +: [idx, 1] }]
-                  - decl: [val, string, { call: [sys.get_arg, idx] }]
+                  - if: { condition: { eq: [opt, "--allow-desktop"] }, then: [{ set: [desk, "true"] }, { set: [opt, ""] }] }
                   - if:
-                      condition: { eq: [opt, "--name"] }
+                      condition: { gt: [opt.len, 0] }
                       then:
-                        - set: [agent.name, val]
-                      else:
-                        - if: { condition: { neq: [opt, "--ca"] }, then: [{ return: [{ call: [usage] }] }] }
-                        - set: [agent.ca_file, { call: [io.realpath, val] }]
+                        - if: { condition: { ge: [{ +: [idx, 1] }, count] }, then: [{ return: [{ call: [usage] }] }] }
+                        - set: [idx, { +: [idx, 1] }]
+                        - decl: [val, string, { call: [sys.get_arg, idx] }]
+                        - if:
+                            condition: { eq: [opt, "--name"] }
+                            then:
+                              - set: [agent.name, val]
+                            else:
+                              - if: { condition: { neq: [opt, "--ca"] }, then: [{ return: [{ call: [usage] }] }] }
+                              - set: [agent.ca_file, { call: [io.realpath, val] }]
             - set: [idx, { +: [idx, 1] }]
       - decl: [mfile, string, "${agent.state}/machine.json"]
       - if:
@@ -87,9 +92,9 @@
       - decl: [sec, string, { call: [hypno.wire.quote, agent.secret] }]
       - decl: [nmq, string, { call: [hypno.wire.quote, agent.name] }]
       - decl: [caq, string, { call: [hypno.wire.quote, agent.ca_file] }]
-      - call: [hypno.agent.write_private, "${agent.state}/policy.json", "{\"terminal\":${allow},\"shell\":${{ call: [hypno.wire.quote, shell] }},\"max_sessions\":4,\"max_session_s\":28800}\n"]
+      - call: [hypno.agent.write_private, "${agent.state}/policy.json", "{\"terminal\":${allow},\"desktop\":${desk},\"shell\":${{ call: [hypno.wire.quote, shell] }},\"max_sessions\":4,\"max_session_s\":28800}\n"]
       - call: [hypno.agent.write_private, mfile, "{\"kontor\":${kon},\"machine\":${mach},\"secret\":${sec},\"name\":${nmq},\"ca\":${caq}}\n"]
-      - call: [hypno.agent.log, "enrolled as ${agent.machine} at ${agent.kontor} (terminal ${allow})"]
+      - call: [hypno.agent.log, "enrolled as ${agent.machine} at ${agent.kontor} (terminal ${allow}, desktop ${desk})"]
       - return: [0]
 
 # The service loop with backoff (HY-05).  HYPNO_RETRY_MS scales the delays
@@ -116,7 +121,7 @@
       - decl: [envm, map<string:string>, sys.env]
       - decl: [unit, i64, 1000]
       - if: { condition: { call: [envm.has, "HYPNO_RETRY_MS"] }, then: [{ set: [unit, { call: [envm.get, "HYPNO_RETRY_MS"] }] }] }
-      - call: [hypno.agent.log, "agent ${{ call: [hypno.agent.version] }} for ${agent.machine}, terminal ${agent.terminal}"]
+      - call: [hypno.agent.log, "agent ${{ call: [hypno.agent.version] }} for ${agent.machine}, terminal ${agent.terminal}, desktop ${agent.desktop}"]
       - decl: [delay, i64, 1]
       - while:
           condition: { eq: [1, 1] }

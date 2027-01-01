@@ -1,0 +1,362 @@
+# hypno.desk — the whole desktop of the machine (doc/spec/hypno.md HY-20 to
+# HY-24): GNOME's remote desktop interface (org.gnome.Mutter.RemoteDesktop
+# and .ScreenCast, no consent dialog for the own user) gives a PipeWire
+# stream of the screen and takes pointer and keyboard input; GStreamer
+# turns the stream into JPEG frames on a pipe.  Only one desktop session
+# at a time.
+
+- namespace: hypno.desk
+
+- import: "dbus_bus.aiml"
+
+- extern: "C"
+  defs:
+    - def: { name: popen, args: [[cmd, string], [mode, string]], return: ptr }
+    - def: { name: pclose, args: [[stream, ptr]], return: i32 }
+    - def: { name: fileno, args: [[stream, ptr]], return: i32 }
+    - def: { name: kill, args: [[kpid, i32], [sig, i32]], return: i32 }
+    - def: { name: read, args: [[fdn, i32], [dst, ptr], [cnt, i64]], return: i64 }
+    - def: { name: poll, args: [[fds, ptr], [nfds, i64], [tmo, i32]], return: i32 }
+
+- def:
+    name: mutter_call
+    args: [[dest, string], [path, string], [iface, string], [member, string], [sig, string]]
+    return: hypno.dbus.Call
+    body:
+      # copies: a Call owns its strings
+      - decl: [call, hypno.dbus.Call]
+      - set: [call.dest, "${dest}"]
+      - set: [call.path, "${path}"]
+      - set: [call.iface, "${iface}"]
+      - set: [call.member, "${member}"]
+      - set: [call.sig, "${sig}"]
+      - return: [call]
+
+- class:
+    name: Desk
+    members:
+      - [bus, ptr<hypno.dbus.Bus>, null]
+      - [rd_path, string, ""]
+      - [stream_path, string, "", { access: public }]
+      # the monitor in pixels, and the frames' size
+      - [width, i32, 0, { access: public }]
+      - [height, i32, 0, { access: public }]
+      - [out_w, i32, 0, { access: public }]
+      - [out_h, i32, 0, { access: public }]
+      - [pipe, ptr, null]
+      - [pipe_fd, i32, -1]
+      - [gst_pid, i32, -1]
+      - [pending, list<i32>, []]
+      # the newest complete frame, base64 ("" none new)
+      - [frame, string, "", { access: public }]
+      - [frames, i32, 0, { access: public }]
+      - [problem, string, "", { access: public }]
+      - [running, i32, 0, { access: public }]
+      # 1: frames upside down (HY-21; the app's textures are bottom-up)
+      - [flip, i32, 0, { access: public }]
+    methods:
+      # Starts the remote desktop session and the frame pipe for frames
+      # `want_w` pixels wide, at most `fps` a second.  "" or the problem.
+      - def:
+          name: start
+          access: public
+          args: [[want_w, i32], [fps, i32], [quality, i32]]
+          return: string
+          body:
+            - set: [<.bus, { new: hypno.dbus.Bus }]
+            - decl: [err, string, { call: [<.bus.open] }]
+            - if: { condition: { gt: [err.len, 0] }, then: [{ return: [err] }] }
+            - decl: [none, ptr<hypno.dbus.Wire>, { new: hypno.dbus.Wire }]
+            - decl: [call, hypno.dbus.Call, { call: [hypno.desk.mutter_call, "org.gnome.Mutter.RemoteDesktop", "/org/gnome/Mutter/RemoteDesktop", "org.gnome.Mutter.RemoteDesktop", "CreateSession", ""] }]
+            - if: { condition: { eq: [{ call: [<.bus.call, call, none, 5000] }, 0] }, then: [{ return: [{ call: [<.fail, "remote desktop"] }] }] }
+            - decl: [rd_text, string, { call: [<.bus.reply.text] }]
+            # copied: the reply goes away with the next call
+            - set: [<.rd_path, "${rd_text}"]
+            # the session id, for the screen cast session
+            - decl: [args, ptr<hypno.dbus.Wire>, { new: hypno.dbus.Wire }]
+            - call: [args.text, "org.gnome.Mutter.RemoteDesktop.Session"]
+            - call: [args.text, "SessionId"]
+            - set: [call, { call: [hypno.desk.mutter_call, "org.gnome.Mutter.RemoteDesktop", <.rd_path, "org.freedesktop.DBus.Properties", "Get", "ss"] }]
+            - if: { condition: { eq: [{ call: [<.bus.call, call, args, 5000] }, 0] }, then: [{ return: [{ call: [<.fail, "session id"] }] }] }
+            - call: [<.bus.reply.sig]
+            - decl: [id_text, string, { call: [<.bus.reply.text] }]
+            - decl: [rd_id, string, "${id_text}"]
+            - decl: [opts, ptr<hypno.dbus.Wire>, { new: hypno.dbus.Wire }]
+            - decl: [arr, i32, { call: [opts.open_array, 8] }]
+            - call: [opts.entry_text, "remote-desktop-session-id", rd_id]
+            - call: [opts.close_array, arr, 8]
+            - set: [call, { call: [hypno.desk.mutter_call, "org.gnome.Mutter.ScreenCast", "/org/gnome/Mutter/ScreenCast", "org.gnome.Mutter.ScreenCast", "CreateSession", "a{sv}"] }]
+            - if: { condition: { eq: [{ call: [<.bus.call, call, opts, 5000] }, 0] }, then: [{ return: [{ call: [<.fail, "screen cast"] }] }] }
+            - decl: [sc_text, string, { call: [<.bus.reply.text] }]
+            - decl: [sc_path, string, "${sc_text}"]
+            # the primary monitor, with the pointer drawn into the frames
+            - decl: [rec, ptr<hypno.dbus.Wire>, { new: hypno.dbus.Wire }]
+            - call: [rec.text, ""]
+            - set: [arr, { call: [rec.open_array, 8] }]
+            - call: [rec.entry_uint, "cursor-mode", 1]
+            - call: [rec.close_array, arr, 8]
+            - set: [call, { call: [hypno.desk.mutter_call, "org.gnome.Mutter.ScreenCast", sc_path, "org.gnome.Mutter.ScreenCast.Session", "RecordMonitor", "sa{sv}"] }]
+            - if: { condition: { eq: [{ call: [<.bus.call, call, rec, 5000] }, 0] }, then: [{ return: [{ call: [<.fail, "monitor"] }] }] }
+            - decl: [st_text, string, { call: [<.bus.reply.text] }]
+            - set: [<.stream_path, "${st_text}"]
+            - decl: [rule, ptr<hypno.dbus.Wire>, { new: hypno.dbus.Wire }]
+            - call: [rule.text, "type='signal',interface='org.gnome.Mutter.ScreenCast.Stream',member='PipeWireStreamAdded'"]
+            - set: [call, { call: [hypno.desk.mutter_call, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", "s"] }]
+            - call: [<.bus.call, call, rule, 5000]
+            - set: [call, { call: [hypno.desk.mutter_call, "org.gnome.Mutter.RemoteDesktop", <.rd_path, "org.gnome.Mutter.RemoteDesktop.Session", "Start", ""] }]
+            # a new empty body: one passed to a call is not used again
+            - decl: [empty, ptr<hypno.dbus.Wire>, { new: hypno.dbus.Wire }]
+            - if: { condition: { eq: [{ call: [<.bus.call, call, empty, 5000] }, 0] }, then: [{ return: [{ call: [<.fail, "start"] }] }] }
+            - decl: [deadline, i64, { +: [{ call: [time.mono_ms] }, 5000] }]
+            - while:
+                condition: { and: [{ lt: [<.bus.node, 0] }, { lt: [{ call: [time.mono_ms] }, deadline] }] }
+                body:
+                  - call: [<.bus.listen, 100]
+            - if: { condition: { lt: [<.bus.node, 0] }, then: [{ call: [<.stop] }, { return: ["desktop: no screen stream"] }] }
+            - call: [<.read_size]
+            - if: { condition: { le: [<.width, 0] }, then: [{ call: [<.stop] }, { return: ["desktop: unknown screen size"] }] }
+            - call: [<.start_pipe, want_w, fps, quality]
+            - if: { condition: { lt: [<.pipe_fd, 0] }, then: [{ call: [<.stop] }, { return: ["desktop: gst-launch-1.0 missing"] }] }
+            - set: [<.running, 1]
+            - return: [""]
+
+      - def:
+          name: fail
+          args: [[step, string]]
+          return: string
+          body:
+            - decl: [why, string, "desktop (${step}): ${<.bus.problem}"]
+            - call: [<.stop]
+            - return: [why]
+
+      # The monitor size from the stream's Parameters (a{sv}, "size": (ii)).
+      - def:
+          name: read_size
+          static_off: ["str_cmp"]
+          body:
+            - decl: [args, ptr<hypno.dbus.Wire>, { new: hypno.dbus.Wire }]
+            - call: [args.text, "org.gnome.Mutter.ScreenCast.Stream"]
+            - call: [args.text, "Parameters"]
+            - decl: [call, hypno.dbus.Call, { call: [hypno.desk.mutter_call, "org.gnome.Mutter.ScreenCast", <.stream_path, "org.freedesktop.DBus.Properties", "Get", "ss"] }]
+            - if: { condition: { eq: [{ call: [<.bus.call, call, args, 5000] }, 0] }, then: [{ return }] }
+            - decl: [rdr, ptr<hypno.dbus.Reader>, <.bus.reply]
+            - decl: [inner, string, { call: [rdr.sig] }]
+            - if: { condition: { neq: [inner, "a{sv}"] }, then: [{ return }] }
+            - decl: [len, i64, { call: [rdr.uint] }]
+            - call: [rdr.align, 8]
+            - decl: [end, i32, { +: [rdr.pos, { cast: [len, i32] }] }]
+            - while:
+                condition: { and: [{ lt: [rdr.pos, end] }, { eq: [rdr.fault, 0] }] }
+                body:
+                  - call: [rdr.align, 8]
+                  - decl: [key, string, { call: [rdr.text] }]
+                  - decl: [kind, string, { call: [rdr.sig] }]
+                  - if:
+                      condition: { and: [{ eq: [key, "size"] }, { eq: [kind, "(ii)"] }] }
+                      then:
+                        - call: [rdr.align, 8]
+                        - set: [<.width, { call: [rdr.sint] }]
+                        - set: [<.height, { call: [rdr.sint] }]
+                      else:
+                        - call: [rdr.skip, kind, 0]
+
+      - def:
+          name: start_pipe
+          args: [[want_w, i32], [fps, i32], [quality, i32]]
+          body:
+            - decl: [wide, i32, want_w]
+            - if: { condition: { or: [{ le: [wide, 0] }, { gt: [wide, <.width] }] }, then: [{ set: [wide, <.width] }] }
+            # even sizes for the encoder
+            - set: [wide, { "*": [{ /: [wide, 2] }, 2] }]
+            - decl: [high, i32, { cast: [{ /: [{ "*": [{ cast: [<.height, f64] }, { cast: [wide, f64] }] }, { cast: [<.width, f64] }] }, i32] }]
+            - set: [high, { "*": [{ /: [high, 2] }, 2] }]
+            - set: [<.out_w, wide]
+            - set: [<.out_h, high]
+            - decl: [turn, string, ""]
+            - if: { condition: { eq: [<.flip, 1] }, then: [{ set: [turn, "videoflip method=vertical-flip ! "] }] }
+            - decl: [cmd, string, "echo $$; exec gst-launch-1.0 -q pipewiresrc path=${<.bus.node} do-timestamp=true keepalive-time=2000 ! videorate max-rate=${fps} drop-only=true ! videoconvert ! videoscale ! video/x-raw,width=${wide},height=${high} ! ${turn}jpegenc quality=${quality} ! fdsink fd=1 sync=false"]
+            - set: [<.pipe, { call: [popen, cmd, "r"] }]
+            - if: { condition: { peq: [<.pipe, null] }, then: [{ return }] }
+            - set: [<.pipe_fd, { call: [fileno, <.pipe] }]
+
+      # Reads what the pipe has, without waiting; keeps the newest whole
+      # JPEG in `frame`.  -1 when the pipe ended.
+      - def:
+          name: pump
+          access: public
+          return: i32
+          body:
+            - if: { condition: { lt: [<.pipe_fd, 0] }, then: [{ return: [-1] }] }
+            - if: { condition: { peq: [<.bus, null] }, then: [], else: [{ call: [<.bus.listen, 0] }] }
+            - decl: [rounds, i32, 0]
+            - while:
+                condition: { lt: [rounds, 16] }
+                body:
+                  - decl: [pfd, buffer<u8>]
+                  - call: [pfd.alloc, 8]
+                  - call: [pfd.write, <.pipe_fd, i32]
+                  - call: [pfd.write, 1, u16]
+                  - call: [pfd.write, 0, u16]
+                  - if: { condition: { le: [{ call: [poll, { call: [pfd.ptr] }, 1, 0] }, 0] }, then: [{ set: [rounds, 16] }] }
+                  - if:
+                      condition: { lt: [rounds, 16] }
+                      then:
+                        - decl: [chunk, buffer<u8>]
+                        - call: [chunk.alloc, 65536]
+                        - call: [chunk.zero]
+                        - decl: [got, i64, { call: [read, <.pipe_fd, { call: [chunk.ptr] }, 65536] }]
+                        - if: { condition: { le: [got, 0] }, then: [{ return: [-1] }] }
+                        - decl: [num, i32, 0]
+                        - decl: [count, i32, { cast: [got, i32] }]
+                        - while:
+                            condition: { lt: [num, count] }
+                            body:
+                              - call: [<.pending.push, { cast: [{ at: [chunk, num] }, i32] }]
+                              - set: [num, { +: [num, 1] }]
+                        - set: [rounds, { +: [rounds, 1] }]
+            - call: [<.cut_frames]
+            - return: [0]
+
+      # The first line on the pipe is the shell's pid (echo $$), then JPEGs
+      # one after the other: FF D8 ... FF D9.
+      - def:
+          name: cut_frames
+          body:
+            - if:
+                condition: { lt: [<.gst_pid, 0] }
+                then:
+                  - decl: [line_end, i32, -1]
+                  - decl: [num, i32, 0]
+                  - while:
+                      condition: { and: [{ lt: [num, <.pending.len] }, { lt: [line_end, 0] }] }
+                      body:
+                        - if: { condition: { eq: [{ at: [<.pending, num] }, 10] }, then: [{ set: [line_end, num] }] }
+                        - set: [num, { +: [num, 1] }]
+                  - if: { condition: { lt: [line_end, 0] }, then: [{ return }] }
+                  - decl: [pid, i32, 0]
+                  - set: [num, 0]
+                  - while:
+                      condition: { lt: [num, line_end] }
+                      body:
+                        - set: [pid, { +: [{ "*": [pid, 10] }, { -: [{ at: [<.pending, num] }, 48] }] }]
+                        - set: [num, { +: [num, 1] }]
+                  - set: [<.gst_pid, pid]
+                  - call: [<.keep_from, { +: [line_end, 1] }]
+            - decl: [start, i32, -1]
+            - decl: [last_end, i32, -1]
+            - decl: [last_start, i32, -1]
+            - decl: [num, i32, 1]
+            - while:
+                condition: { lt: [num, <.pending.len] }
+                body:
+                  - decl: [prev, i32, { at: [<.pending, { -: [num, 1] }] }]
+                  - decl: [here, i32, { at: [<.pending, num] }]
+                  - if: { condition: { and: [{ eq: [prev, 255] }, { eq: [here, 216] }, { lt: [start, 0] }] }, then: [{ set: [start, { -: [num, 1] }] }] }
+                  - if:
+                      condition: { and: [{ eq: [prev, 255] }, { eq: [here, 217] }, { ge: [start, 0] }] }
+                      then:
+                        - set: [last_start, start]
+                        - set: [last_end, num]
+                        - set: [start, -1]
+                  - set: [num, { +: [num, 1] }]
+            - if: { condition: { lt: [last_end, 0] }, then: [{ return }] }
+            - decl: [size, i32, { +: [{ -: [last_end, last_start] }, 1] }]
+            - decl: [jpeg, buffer<u8>]
+            - call: [jpeg.alloc, size]
+            - set: [num, last_start]
+            - while:
+                condition: { le: [num, last_end] }
+                body:
+                  - call: [jpeg.write, { at: [<.pending, num] }, u8]
+                  - set: [num, { +: [num, 1] }]
+            - set: [<.frame, { call: [base64.encode, jpeg] }]
+            - set: [<.frames, { +: [<.frames, 1] }]
+            - call: [<.keep_from, { +: [last_end, 1] }]
+
+      - def:
+          name: keep_from
+          args: [[from, i32]]
+          body:
+            - decl: [rest, list<i32>, []]
+            - decl: [num, i32, from]
+            - while:
+                condition: { lt: [num, <.pending.len] }
+                body:
+                  - call: [rest.push, { at: [<.pending, num] }]
+                  - set: [num, { +: [num, 1] }]
+            - call: [<.pending.clear]
+            - set: [num, 0]
+            - while:
+                condition: { lt: [num, rest.len] }
+                body:
+                  - call: [<.pending.push, { at: [rest, num] }]
+                  - set: [num, { +: [num, 1] }]
+
+      # Input (HY-22), sent without waiting for the answer.  Positions are
+      # 0..1 of the screen; buttons are evdev codes (272 left, 273 right,
+      # 274 middle); keys are X keysyms.
+      - def:
+          name: pointer
+          access: public
+          args: [[rel_x, f64], [rel_y, f64]]
+          body:
+            - if: { condition: { eq: [<.running, 0] }, then: [{ return }] }
+            - decl: [args, ptr<hypno.dbus.Wire>, { new: hypno.dbus.Wire }]
+            - call: [args.text, <.stream_path]
+            - call: [args.real, { "*": [rel_x, { cast: [<.width, f64] }] }]
+            - call: [args.real, { "*": [rel_y, { cast: [<.height, f64] }] }]
+            - call: [<.bus.send_call, { call: [hypno.desk.mutter_call, "org.gnome.Mutter.RemoteDesktop", <.rd_path, "org.gnome.Mutter.RemoteDesktop.Session", "NotifyPointerMotionAbsolute", "sdd"] }, args]
+
+      - def:
+          name: button
+          access: public
+          args: [[code, i32], [down, i32]]
+          body:
+            - if: { condition: { eq: [<.running, 0] }, then: [{ return }] }
+            - decl: [args, ptr<hypno.dbus.Wire>, { new: hypno.dbus.Wire }]
+            - call: [args.uint, code]
+            - call: [args.flag, down]
+            - call: [<.bus.send_call, { call: [hypno.desk.mutter_call, "org.gnome.Mutter.RemoteDesktop", <.rd_path, "org.gnome.Mutter.RemoteDesktop.Session", "NotifyPointerButton", "ib"] }, args]
+
+      - def:
+          name: scroll
+          access: public
+          args: [[steps, i32]]
+          body:
+            - if: { condition: { eq: [<.running, 0] }, then: [{ return }] }
+            - decl: [args, ptr<hypno.dbus.Wire>, { new: hypno.dbus.Wire }]
+            - call: [args.uint, 0]
+            - call: [args.uint, steps]
+            - call: [<.bus.send_call, { call: [hypno.desk.mutter_call, "org.gnome.Mutter.RemoteDesktop", <.rd_path, "org.gnome.Mutter.RemoteDesktop.Session", "NotifyPointerAxisDiscrete", "ui"] }, args]
+
+      - def:
+          name: key
+          access: public
+          args: [[keysym, i64], [down, i32]]
+          body:
+            - if: { condition: { eq: [<.running, 0] }, then: [{ return }] }
+            - decl: [args, ptr<hypno.dbus.Wire>, { new: hypno.dbus.Wire }]
+            - call: [args.uint, keysym]
+            - call: [args.flag, down]
+            - call: [<.bus.send_call, { call: [hypno.desk.mutter_call, "org.gnome.Mutter.RemoteDesktop", <.rd_path, "org.gnome.Mutter.RemoteDesktop.Session", "NotifyKeyboardKeysym", "ub"] }, args]
+
+      # Ends the session: GNOME stops the stream, GStreamer gets no more
+      # frames; it is stopped too.
+      - def:
+          name: stop
+          access: public
+          body:
+            - set: [<.running, 0]
+            - if:
+                condition: { gt: [<.rd_path.len, 0] }
+                then:
+                  - decl: [none, ptr<hypno.dbus.Wire>, { new: hypno.dbus.Wire }]
+                  - call: [<.bus.call, { call: [hypno.desk.mutter_call, "org.gnome.Mutter.RemoteDesktop", <.rd_path, "org.gnome.Mutter.RemoteDesktop.Session", "Stop", ""] }, none, 2000]
+            - set: [<.rd_path, ""]
+            - if: { condition: { gt: [<.gst_pid, 0] }, then: [{ call: [kill, <.gst_pid, 15] }] }
+            - set: [<.gst_pid, -1]
+            - if: { condition: { peq: [<.pipe, null] }, then: [], else: [{ call: [pclose, <.pipe] }] }
+            - set: [<.pipe, null]
+            - set: [<.pipe_fd, -1]
+            - if: { condition: { peq: [<.bus, null] }, then: [], else: [{ call: [<.bus.close] }] }
+            - call: [<.pending.clear]
